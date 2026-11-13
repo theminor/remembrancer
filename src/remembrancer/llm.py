@@ -52,6 +52,16 @@ class LLMClient:
                     headers=headers,
                     timeout=self.timeout,
                 )
+                if r.status_code == 400 and json_mode:
+                    # server rejected response_format; retry without it
+                    # (behavior ported from the production pipeline)
+                    body.pop("response_format", None)
+                    r = httpx.post(
+                        f"{self.base_url}/chat/completions",
+                        json=body,
+                        headers=headers,
+                        timeout=self.timeout,
+                    )
                 if r.status_code >= 400:
                     raise LLMError(f"HTTP {r.status_code}: {r.text[:400]}")
                 data = r.json()

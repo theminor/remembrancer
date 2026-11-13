@@ -1,15 +1,16 @@
 """`rem` command line (Remembrancer).
 
-Implemented in this commit (Phase 0 foundation):
-  rem llm-test     verify the configured OpenAI-compatible endpoint answers
-
-Subsequent Phase 0 commits add (ported from the production predecessor):
-  rem clean | extract | draft | run   (passes 1-3 + deterministic delivery)
+Commands:
+  rem run INPUT      transcript file (or - for stdin) -> memo docx + email
+  rem status JOB     show a job's checkpoint artifacts
+  rem llm-test       verify the configured OpenAI-compatible endpoint answers
 """
 from __future__ import annotations
 
 import argparse
 import sys
+from datetime import datetime
+from pathlib import Path
 
 from . import __version__
 from .config import load_config, stage_settings
@@ -33,6 +34,66 @@ def cmd_llm_test(args) -> int:
     return 0
 
 
+def cmd_run(args) -> int:
+    from .pipeline import Job, Pipeline, PipelineError
+
+    cfg = load_config(args.config)
+    if args.input == "-":
+        transcript = sys.stdin.read()
+    else:
+        p = Path(args.input).expanduser()
+        if not p.is_file():
+            print(f"input not found: {p}", file=sys.stderr)
+            return 2
+        if p.suffix.lower() in {".m4a", ".mp3", ".wav", ".opus", ".ogg", ".aac"}:
+            print(
+                "audio input needs the ASR service (phase 2); for now transcribe "
+                "first and pass the .txt", file=sys.stderr,
+            )
+            return 2
+        transcript = p.read_text(encoding="utf-8", errors="replace")
+
+    workdir = (cfg.get("paths") or {}).get("workdir") or "~/.remembrancer/jobs"
+    job_id = args.job or (datetime.now().strftime("%Y%m%d-%H%M%S") + "-meeting")
+    job = Job(workdir, job_id)
+    pipe = Pipeline(cfg, status=lambda m: print(m, file=sys.stderr))
+    try:
+        result = pipe.run(
+            transcript,
+            job,
+            today=args.today,
+            from_stage=args.from_stage,
+            to_stage=args.to_stage,
+            dry_run=args.dry_run,
+            email_to=args.to,
+        )
+    except PipelineError as e:
+        print(f"pipeline error: {e}", file=sys.stderr)
+        return 1
+    for k, v in result.items():
+        print(f"{k}: {v}")
+    return 0
+
+
+def cmd_status(args) -> int:
+    from .pipeline import Job
+
+    cfg = load_config(args.config)
+    workdir = (cfg.get("paths") or {}).get("workdir") or "~/.remembrancer/jobs"
+    job = Job(workdir, args.job)
+    if not job.dir.is_dir():
+        print(f"job dir not found: {job.dir}", file=sys.stderr)
+        return 2
+    print(f"job: {job.dir}")
+    for name, fname in Job.ARTIFACTS.items():
+        f = job.dir / fname
+        if f.is_file():
+            print(f"  [{name}] {f.name} ({f.stat().st_size} bytes)")
+        else:
+            print(f"  [{name}] -")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         prog="rem",
@@ -45,6 +106,27 @@ def main(argv=None) -> int:
     p.add_argument("--config", help="path to config yaml (default ~/.remembrancer/config.yaml)")
     p.add_argument("--stage", default=None, help="stage name for provider override")
     p.set_defaults(fn=cmd_llm_test)
+
+    p = sub.add_parser("run", help="transcript file -> memo docx + email")
+    p.add_argument("input", help="transcript .txt path, or - for stdin")
+    p.add_argument("--config")
+    p.add_argument("--job", help="job id (default timestamped)")
+    p.add_argument("--today", help="override meeting date (YYYY-MM-DD)")
+    p.add_argument("--from-stage", default="clean",
+                   choices=["clean", "extract", "draft", "deliver"],
+                   help="resume from a stage, reusing earlier checkpoints")
+    p.add_argument("--to-stage", default="deliver",
+                   choices=["clean", "extract", "draft", "deliver"],
+                   help="stop after this stage")
+    p.add_argument("--dry-run", action="store_true",
+                   help="build the docx but send no email")
+    p.add_argument("--to", help="override recipients (comma-separated)")
+    p.set_defaults(fn=cmd_run)
+
+    p = sub.add_parser("status", help="show a job's checkpoint artifacts")
+    p.add_argument("job")
+    p.add_argument("--config")
+    p.set_defaults(fn=cmd_status)
 
     args = ap.parse_args(argv)
     return args.fn(args)

@@ -31,6 +31,21 @@ stages:
   critique: { temperature: 0.1 }
   revise:   { temperature: 0.3 }
 
+authoring:
+  # Firm-tuned writing inputs - user data, live outside this repo.
+  memo_prompt: "~/.remembrancer/memo_prompt.md"      # your memo system prompt
+  example_memo: "~/.remembrancer/example_memo.md"    # gold-standard example memo
+  prompts_dir: ""          # optional dir of verbatim prompt overrides (see prompts.py)
+  attorney_name: ""        # replaces {attorney} in the transcript-clean prompt
+
+tuning:
+  holistic_extract_char_limit: 220000
+  section_chars: 8000
+  section_overlap: 800
+  transcript_char_cap: 220000
+  enable_clean: true
+  enable_critique: true
+
 asr:
   # Optional local ASR service (OpenAI-compatible /audio/transcriptions
   # + diarization). Transcript-only runs ignore this section entirely.
@@ -51,6 +66,10 @@ delivery:
     user: "you@example.com"
     password: "${REM_SMTP_PASSWORD:-}"
   sender_name: "Remembrancer"
+  # Filename/subject/body templates: {surname} {client} {m_date} substitute.
+  doc_name_prefix: "Meeting Memo"
+  email_subject: "{surname} - Meeting Memo - {m_date}"
+  email_body: "Please find attached the meeting memo for {client} dated {m_date}."
   # Path to YOUR letterhead .docx. No template ships with this repo;
   # keep your firm's template outside the repo and point at it here.
   docx_template: "~/.remembrancer/letterhead.docx"
