@@ -25,11 +25,15 @@ providers:
   #   temperature: 0.1
 
 stages:
-  clean:    { temperature: 0.2 }
-  extract:  { temperature: 0.1 }
-  draft:    { temperature: 0.3 }
-  critique: { temperature: 0.1 }
-  revise:   { temperature: 0.3 }
+  # Per-stage sampling overrides. CAUTION: llama-family models running in
+  # thinking mode can degenerate into long repetition loops at very low
+  # temperatures; stay in the 0.2-0.5 band unless you know better, or pin
+  # thinking: false for the stage.
+  clean:    { temperature: 0.25 }
+  extract:  { temperature: 0.25 }
+  draft:    { temperature: 0.25 }
+  critique: { temperature: 0.25 }
+  revise:   { temperature: 0.25 }
 
 authoring:
   # Firm-tuned writing inputs - user data, live outside this repo.
