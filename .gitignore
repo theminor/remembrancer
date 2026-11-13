@@ -1,0 +1,12 @@
+__pycache__/
+*.egg-info/
+.venv/
+config/*.local.yaml
+.env
+jobs/
+fixtures/
+*.docx
+*.m4a
+*.mp3
+*.wav
+scripts/pii-patterns.local.txt

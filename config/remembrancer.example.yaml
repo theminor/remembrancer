@@ -1,0 +1,59 @@
+# Remembrancer configuration - GENERIC EXAMPLE.
+# Copy to ~/.remembrancer/config.yaml (outside this repo) and fill in your
+# own endpoints and recipients. ${ENV_VAR} references expand from the
+# environment at load time; ${VAR:-default} supplies a fallback.
+# Secrets belong in the environment or in your ~/.remembrancer/config.yaml
+# (chmod 600) - never in this repo.
+
+providers:
+  # Default inference endpoint: ANY OpenAI-compatible /v1 server works
+  # (llama.cpp server, vLLM, Ollama, OpenAI, OpenRouter, ...).
+  default:
+    base_url: "http://llm-host.internal:8080/v1"
+    api_key: "${REM_LLM_API_KEY:-}"
+    model: "your-model-id"
+    temperature: 0.25
+    timeout: 900
+    # thinking: true|false   # pin enable_thinking for llama.cpp-family
+                             # servers; omit to accept the server default.
+
+  # Optional per-stage endpoint overrides, e.g. run extraction on a
+  # colder model than drafting:
+  # extract:
+  #   base_url: "http://another-host:11434/v1"
+  #   model: "another-model"
+  #   temperature: 0.1
+
+stages:
+  clean:    { temperature: 0.2 }
+  extract:  { temperature: 0.1 }
+  draft:    { temperature: 0.3 }
+  critique: { temperature: 0.1 }
+  revise:   { temperature: 0.3 }
+
+asr:
+  # Optional local ASR service (OpenAI-compatible /audio/transcriptions
+  # + diarization). Transcript-only runs ignore this section entirely.
+  base_url: "http://asr-host.internal:8100/v1"
+  api_key: "${REM_ASR_API_KEY:-}"
+  model: "large-v3"
+  glossary: "~/.remembrancer/glossary.yaml"   # proper names + domain
+                                              # terms -> ASR initial_prompt
+
+delivery:
+  mode: auto                     # auto | review | per-matter
+  # Review mode files the memo but emails only the author; auto also
+  # emails the collaborators below.
+  email_to: ["you@example.com", "collaborator@example.com"]
+  smtp:
+    host: "smtp.example.com"
+    port: 587
+    user: "you@example.com"
+    password: "${REM_SMTP_PASSWORD:-}"
+  sender_name: "Remembrancer"
+  # Path to YOUR letterhead .docx. No template ships with this repo;
+  # keep your firm's template outside the repo and point at it here.
+  docx_template: "~/.remembrancer/letterhead.docx"
+
+paths:
+  workdir: "~/.remembrancer/jobs"

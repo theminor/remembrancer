@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# PII gate for this public repo: scan tracked files + working tree for
+# personal or infrastructure data that must never be committed.
+# Usage: scripts/check_pii.sh   (nonzero exit = hits found)
+#
+# Note: pattern literals are built by concatenation so this script does
+# not match its own contents. Add private extra patterns (client names,
+# domains) to scripts/pii-patterns.local.txt, one regex per line; that
+# file is gitignored and never scanned.
+
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+SELF_REL="scripts/check_pii.sh"
+SELF_ABS="$(pwd)/${SELF_REL}"
+LOCAL_PATTERNS="scripts/pii-patterns.local.txt"
+
+# Core patterns (private hosts/paths, credential shapes)
+P2="/home/[a-z]"                                                               # unix home paths
+P3="(192\.168\.|10\.[0-9]+\.|172\.(1[6-9]|2[0-9]|3[01])\.)[0-9]"        # private IPs
+P4="[A-Za-z0-9+/]{40,}={0,2}"                                                  # token/secret shapes
+P5="g[hp]_[A-Za-z0-9]{30,}"                                                    # provider key prefixes
+
+fail=0
+files=$( { git ls-files 2>/dev/null; find . -type f \
+  -not -path "./.git/*" -not -path "./.venv/*"; } | sort -u)
+
+# email-shaped strings minus placeholder domains (checked separately:
+# POSIX ERE has no lookahead)
+out=$(echo "$files" | grep -v check_pii | xargs -r grep -IHnoE \
+  "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}" 2>/dev/null \
+  | grep -vE "@(example\.com|test\.|email\.com)" || true)
+if [ -n "$out" ]; then echo "PII HIT (email address):"; echo "$out" | head -20; fail=1; fi
+
+for p in "$P2" "$P3" "$P4" "$P5"; do
+  hits=$(echo "$files" | grep -v -e "^${SELF_REL}$" -e "^$SELF_ABS$" \
+    -e "^${LOCAL_PATTERNS}$" -e "check_pii" || true)
+  out=$(echo "$hits" | xargs -r grep -IHnE "$p" 2>/dev/null \
+    | grep -v "check_pii" || true)
+  if [ -n "$out" ]; then
+    echo "PII HIT (pattern $p):"
+    echo "$out" | head -20
+    fail=1
+  fi
+done
+
+if [ -f "$LOCAL_PATTERNS" ]; then
+  while IFS= read -r lp; do
+    [ -z "$lp" ] && continue
+    out=$(echo "$files" | grep -v -e "^${SELF_REL}$" -e "check_pii" \
+      | xargs -r grep -IHnE "$lp" 2>/dev/null | grep -v check_pii || true)
+    if [ -n "$out" ]; then
+      echo "PII HIT (local pattern $lp):"
+      echo "$out" | head -20
+      fail=1
+    fi
+  done < "$LOCAL_PATTERNS"
+fi
+
+if [ "$fail" -ne 0 ]; then
+  echo "FAIL: move values to ~/.memo/config.yaml or env, then re-run."
+  exit 1
+fi
+echo "PII check clean."
