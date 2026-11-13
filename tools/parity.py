@@ -91,10 +91,19 @@ def main() -> int:
             continue
         transcript = (d / "input.txt").read_text(encoding="utf-8", errors="replace")
         expected = (d / "expected_memo.md").read_text(encoding="utf-8", errors="replace")
+        # backfilled fixtures: use the ORIGINAL run date as "today" so memo
+        # dates match the accepted memo (v7 dated memos by run date)
+        run_date = None
+        mp = d / "meta.json"
+        if mp.is_file():
+            try:
+                run_date = str(json.loads(mp.read_text()).get("created", ""))[:10] or None
+            except Exception:
+                pass
         job = Job(Path.home() / ".remembrancer/jobs/parity", job_id=d.name)
         pipe = Pipeline(cfg, status=lambda m: print(m, file=sys.stderr))
         try:
-            result = pipe.run(transcript, job, dry_run=True)
+            result = pipe.run(transcript, job, dry_run=True, today=run_date)
             actual = job.read("memo")
         except Exception as e:
             print(f"[{d.name}] ERROR {e}", file=sys.stderr)
