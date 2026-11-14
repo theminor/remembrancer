@@ -1,11 +1,16 @@
 """Letterhead DOCX builder (pure Python, no LLM).
 
 Opens the user's letterhead template with python-docx, appends the memo,
-and re-styles the plain memo text the way the production pipeline's Word
-step did: short Title Case heading lines arrive as **bold** lines from
-pipeline.memo_to_markdown and render as bold paragraphs; '- ' bullets map
-to the List Bullet style when the template defines it, otherwise stay as
-plain lines; inline **bold** spans become bold runs.
+and applies deterministic typography (per the attorney's house style):
+
+- a leading "Memorandum" line renders as a centered bold title;
+- short Title Case heading lines (Key Drafting Data, Meeting Summary,
+  Open Items, Contact Information, ...) render bold with generous space
+  before and none of the justification of body text;
+- body paragraphs are fully justified;
+- '- ' bullets map to the List Bullet style when the template defines
+  it, otherwise stay as plain lines; inline **bold** spans become bold
+  runs.
 
 The template is user data (config delivery.docx_template); nothing ships
 in the repo.
@@ -16,8 +21,28 @@ import os
 import re
 
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.shared import Pt
 
 _BOLD_SPAN = re.compile(r"\*\*(.+?)\*\*")
+
+# lines that are structurally headers of the memo header block, not sections
+_META_LINE = re.compile(
+    r"^(To|From|Date|Re|Cc|Bcc|Present|AI Disclaimer):", re.IGNORECASE)
+# short all-Title-Case line with no sentence punctuation -> section heading
+_HEADING = re.compile(r"^(?:[A-Z][A-Za-z'&]*(?:\s+[A-Z][A-Za-z'&]*){0,4})$")
+# fallback: known section names even if casing drifts
+_KNOWN_SECTIONS = {
+    "key drafting data", "meeting summary", "open items", "client homework",
+    "next steps", "action items", "contact information", "discussion",
+    "background", "recommendations",
+}
+
+
+def _is_section_heading(s: str) -> bool:
+    if _META_LINE.match(s) or len(s) > 50 or s.endswith((".", ":", ",", ";")):
+        return False
+    return s.lower() in _KNOWN_SECTIONS or bool(_HEADING.match(s))
 
 
 def _add_runs(paragraph, text: str):
@@ -49,16 +74,49 @@ def build_docx(memo_markdown: str, template_path: str, out_path: str,
     bullet = "List Bullet" if _has_style(doc, "List Bullet") else None
 
     lines = memo_markdown.splitlines()
+    placed_title = False
+    prev_blank = True  # document start counts as a break
     for line in lines:
         s = line.strip()
         if not s:
+            prev_blank = True
             continue
+
+        # one centered bold title at the very top of the memo
+        if not placed_title and s.lower() == "memorandum":
+            p = doc.add_paragraph()
+            run = p.add_run("MEMORANDUM" if s.isupper() else s)
+            run.bold = True
+            run.font.size = Pt(14)
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p.paragraph_format.space_after = Pt(12)
+            placed_title = True
+            prev_blank = False
+            continue
+
         if s.startswith("- ") and bullet:
             p = doc.add_paragraph(style=bullet)
             _add_runs(p, s[2:].strip())
+            p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            prev_blank = False
             continue
+
+        if _is_section_heading(s) and (prev_blank or placed_title):
+            p = doc.add_paragraph()
+            run = p.add_run(s)
+            run.bold = True
+            p.paragraph_format.space_before = Pt(14)
+            p.paragraph_format.space_after = Pt(4)
+            p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            prev_blank = False
+            continue
+
         p = doc.add_paragraph()
         _add_runs(p, s)
+        # house style: full justification for everything but the title;
+        # single-line paragraphs (header block) are visually unaffected
+        p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+        prev_blank = False
 
     if title:
         doc.core_properties.title = title
