@@ -21,6 +21,7 @@ appended) is NOT overridable; only the instruction prose is.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 RECAP_OPEN = "[ATTORNEY RECAP]"
@@ -82,10 +83,14 @@ class PromptSet:
     def assignments_block(self, kept: list) -> str:
         if kept:
             head = self._static("assignments_head", _ASSIGN_HEAD)
-            lines = [
-                f"- {a.get('assignee', 'unspecified')}: {a.get('task', '')}"
-                for a in kept
-            ]
+            lines = []
+            for a in kept:
+                who = str(a.get("assignee", "unspecified")).strip()
+                # generic placeholder reads oddly in the memo body:
+                # "Attorney to draft..." -> "Firm to draft..."
+                if re.fullmatch(r"(?i)(the )?attorney|(the )?lawyer", who):
+                    who = "Firm"
+                lines.append(f"- {who}: {a.get('task', '')}")
             return head + "\n\n" + "\n".join(lines) + "\n"
         return self._static("assignments_none", _ASSIGN_NONE)
 
