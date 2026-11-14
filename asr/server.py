@@ -9,6 +9,12 @@ Design notes:
 - Batch-oriented by intent: one 45-min meeting takes ~2-4 min on a Volta
   GPU; there is no streaming path (streaming upgrades belong in a
   WhisperLiveKit-shaped service later, not bolted on here).
+- Worker mode (default, ASR_WORKERS=1): transcription and diarization run
+  as sequential SUBPROCESSES, one model resident at a time. When the ASR
+  must share a GPU with an LLM server, peak usage is max(whisper, pyannote)
+  plus activations, never the sum - process exit returns every byte of
+  VRAM. In-process mode (ASR_WORKERS=0) keeps both models hot for
+  machines with a card to spare (with inter-phase cache release).
 - faster-whisper (CTranslate2) with word timestamps + Silero VAD, then
   pyannote diarization; each WORD is bound to the speaker with maximal
   time overlap, and consecutive same-speaker words are merged into
@@ -28,13 +34,15 @@ Environment:
                      (or set CUDA_VISIBLE_DEVICES externally)
   ASR_PORT           listen port (default 8100)
   ASR_WORKDIR        temp dir for audio conversion (default ~/.cache/remembrancer-asr)
+  ASR_WORKERS        "1" (default) sequential subprocesses; "0" resident models
 """
 from __future__ import annotations
 
-import os
 import gc
-import shutil
+import json
+import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -48,67 +56,97 @@ os.environ.setdefault("HF_HOME", str(Path.home() / ".cache" / "huggingface"))
 if os.environ.get("ASR_DEVICE") is not None and "CUDA_VISIBLE_DEVICES" not in os.environ:
     os.environ["CUDA_VISIBLE_DEVICES"] = os.environ["ASR_DEVICE"]
 
-import torch  # noqa: E402
-import uvicorn  # noqa: E402
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile  # noqa: E402
-from faster_whisper import WhisperModel  # noqa: E402
-
 MODEL_ID = os.environ.get("WHISPER_MODEL", "Systran/faster-whisper-large-v3")
 COMPUTE_TYPE = os.environ.get("COMPUTE_TYPE", "int8_float16")
 DIAR_ID = os.environ.get("DIARIZATION_MODEL", "pyannote/speaker-diarization-community-1")
 WORKDIR = Path(os.environ.get("ASR_WORKDIR", str(Path.home() / ".cache" / "remembrancer-asr")))
+USE_WORKERS = os.environ.get("ASR_WORKERS", "1") != "0"
+
 WORKDIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="remembrancer-asr", version="0.1.0")
-
-_state: dict = {"whisper": None, "diar": None, "diar_error": None}
-
-
-def _load() -> None:
-    if _state["whisper"] is None:
-        _state["whisper"] = WhisperModel(MODEL_ID, device="cuda", compute_type=COMPUTE_TYPE)
-    if _state["diar"] is None and _state["diar_error"] is None:
-        try:
-            from pyannote.audio import Pipeline
-
-            # pyannote 3.3.x: huggingface_hub picks the token up from the
-            # HF_TOKEN env var; older signatures want use_auth_token=.
-            try:
-                p = Pipeline.from_pretrained(DIAR_ID)
-            except TypeError:
-                p = Pipeline.from_pretrained(
-                    DIAR_ID, use_auth_token=os.environ.get("HF_TOKEN") or None)
-            if p is None:
-                raise RuntimeError(
-                    "pipeline could not be loaded (gated model? set HF_TOKEN)")
-            _state["diar"] = p.to(torch.device("cuda"))
-        except Exception as e:  # diarization degrades, transcription must not
-            _state["diar_error"] = str(e)
-
-
-@app.on_event("startup")
-def startup() -> None:
-    _load()
-
-
-@app.get("/health")
-def health() -> dict:
-    return {
-        "status": "ready" if _state["whisper"] is not None else "loading",
-        "whisper": MODEL_ID,
-        "compute_type": COMPUTE_TYPE,
-        "diarization": DIAR_ID if _state["diar"] is not None
-        else f"unavailable: {_state['diar_error']}",
-    }
+# models stay lazy: heavy imports happen inside the loader so the HTTP
+# process itself can run GPU-free in worker mode
+_residents: dict = {}
 
 
 def _free_gpu() -> None:
-    """Whisper (CTranslate2) and pyannote share one card's free headroom;
-    return transient activations between phases so repeated requests do not
-    ratchet into OOM."""
+    """In-process mode: whisper (CTranslate2) and pyannote share one card's
+    headroom; return transient activations between phases so repeated
+    requests do not ratchet into OOM."""
     gc.collect()
+    import torch
+
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
+
+
+def _whisper_words(wav: Path, language: str, prompt: str) -> list[dict]:
+    from faster_whisper import WhisperModel
+
+    model = _residents.get("whisper")
+    if model is None:
+        model = WhisperModel(MODEL_ID, device="cuda", compute_type=COMPUTE_TYPE)
+        _residents["whisper"] = model
+    seg_iter, _info = model.transcribe(
+        str(wav),
+        language=language or None,
+        beam_size=5,
+        vad_filter=True,
+        word_timestamps=True,
+        condition_on_previous_text=False,
+        initial_prompt=prompt or None,
+    )
+    words: list[dict] = []
+    for s in seg_iter:
+        for w in (s.words or []):
+            words.append({"start": w.start, "end": w.end, "text": w.word})
+    return words
+
+
+def _diar_turns(wav: Path, num_speakers: int | None) -> list[list]:
+    import torch
+    from pyannote.audio import Pipeline
+
+    pipe = _residents.get("diar")
+    if pipe is None:
+        # pyannote 4.x reads HF_TOKEN from the environment; older
+        # signatures want use_auth_token=
+        try:
+            pipe = Pipeline.from_pretrained(DIAR_ID)
+        except TypeError:
+            pipe = Pipeline.from_pretrained(
+                DIAR_ID, use_auth_token=os.environ.get("HF_TOKEN") or None)
+        if pipe is None:
+            raise RuntimeError("pipeline could not be loaded (gated model? set HF_TOKEN)")
+        pipe = pipe.to(torch.device("cuda"))
+        _residents["diar"] = pipe
+    out = pipe(str(wav), num_speakers=num_speakers) if num_speakers else pipe(str(wav))
+    ann = out
+    if not hasattr(ann, "itertracks"):  # pyannote 4 DiarizeOutput wrapper
+        ann = None
+        for attr in ("speaker_diarization", "annotation",
+                     "exclusive_speaker_diarization"):
+            cand = getattr(out, attr, None)
+            if cand is not None and hasattr(cand, "itertracks"):
+                ann = cand
+                break
+        if ann is None:
+            raise RuntimeError(f"unexpected diarization output type: {type(out)!r}")
+    return [[seg.start, seg.end, str(lab)]
+            for seg, _s, lab in ann.itertracks(yield_label=True)]
+
+
+def _run_worker(kind: str, wav: Path, out_path: Path,
+                language: str = "en", prompt: str = "",
+                num_speakers: str = "") -> None:
+    """Sequential GPU phase in a child process: VRAM fully returns on exit."""
+    cmd = [sys.executable, str(Path(__file__).resolve()), "--worker", kind,
+           "--in", str(wav), "--out", str(out_path)]
+    if kind == "whisper":
+        cmd += ["--language", language, "--prompt", prompt]
+    if kind == "diar" and num_speakers:
+        cmd += ["--num-speakers", num_speakers]
+    subprocess.run(cmd, check=True)
 
 
 def _to_wav(src: Path) -> Path:
@@ -121,27 +159,22 @@ def _to_wav(src: Path) -> Path:
     return dst
 
 
-def _diarize(wav: Path):
-    out = _state["diar"](str(wav))
-    # pyannote 4 returns a DiarizeOutput wrapper; 3.x returned the
-    # Annotation directly. Normalize to something with .itertracks().
-    if hasattr(out, "itertracks"):
-        return out
-    for attr in ("annotation", "speaker_diarization", "exclusive_speaker_diarization"):
-        inner = getattr(out, attr, None)
-        if inner is not None and hasattr(inner, "itertracks"):
-            return inner
-    raise RuntimeError(f"unexpected diarization output type: {type(out)!r}")
-
-
-def _speaker_for(span, diar) -> str:
-    """Speaker whose overlap with the word span is greatest."""
-    best, best_ov = "SPEAKER_??", 0.0
-    for seg, _s, lab in diar.itertracks(yield_label=True):
-        ov = min(seg.end, span[1]) - max(seg.start, span[0])
+def _speaker_for(span, turns, prev: str | None) -> str:
+    """Speaker whose overlap with the word span is greatest; words falling
+    in gaps between turns inherit the previous speaker (diarization turns
+    leave silence unlabelled, words should not become '??')."""
+    best, best_ov = None, 0.0
+    for start, end, lab in turns:
+        ov = min(end, span[1]) - max(start, span[0])
         if ov > best_ov:
-            best, best_ov = str(lab), ov
-    return best
+            best, best_ov = lab, ov
+    if best is not None:
+        return best
+    if prev is not None:
+        return prev
+    # before the first turn: nearest turn by time distance
+    nearest = min(turns, key=lambda t: min(abs(span[0] - t[1]), abs(span[1] - t[0])))
+    return nearest[2]
 
 
 def _merge(words: list[dict], gap: float = 1.5, max_dur: float = 30.0) -> list[dict]:
@@ -161,43 +194,75 @@ def _merge(words: list[dict], gap: float = 1.5, max_dur: float = 30.0) -> list[d
     return out
 
 
+# ---------------------------------------------------------------------------
+# HTTP surface
+# ---------------------------------------------------------------------------
+
+import anyio  # noqa: E402
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile  # noqa: E402
+
+app = FastAPI(title="remembrancer-asr", version="0.2.0")
+
+
+@app.get("/health")
+def health() -> dict:
+    return {
+        "status": "ready",
+        "whisper": MODEL_ID,
+        "compute_type": COMPUTE_TYPE,
+        "diarization": DIAR_ID,
+        "mode": "workers" if USE_WORKERS else "resident",
+    }
+
+
 @app.post("/v1/audio/transcriptions")
 async def transcribe(
     file: UploadFile = File(...),
     diarize: bool = Form(True),
     language: str = Form("en"),
     prompt: str = Form(""),
+    num_speakers: int = Form(0),
 ):
-    _load()
-    if _state["whisper"] is None:
-        raise HTTPException(503, "model not loaded")
     with tempfile.TemporaryDirectory(dir=WORKDIR) as td:
-        src = Path(td) / ("in" + Path(file.filename or ".wav").suffix)
+        root = Path(td)
+        suffix = Path(file.filename or ".wav").suffix or ".bin"
+        src = root / ("in" + suffix)
         src.write_bytes(await file.read())
-        wav = _to_wav(src)
+        wav = await anyio.to_thread.run_sync(_to_wav, src)
 
-        seg_iter, _info = _state["whisper"].transcribe(
-            str(wav),
-            language=language or None,
-            beam_size=5,
-            vad_filter=True,
-            word_timestamps=True,
-            condition_on_previous_text=False,
-            initial_prompt=prompt or None,
-        )
-        words: list[dict] = []
-        for s in seg_iter:
-            for w in (s.words or []):
-                words.append({"start": w.start, "end": w.end, "text": w.word})
+        # phase 1: transcription (GPU worker owns the card alone)
+        words_path = root / "words.json"
+        if USE_WORKERS:
+            await anyio.to_thread.run_sync(
+                lambda: _run_worker("whisper", wav, words_path, language, prompt))
+            words = json.loads(words_path.read_text())
+        else:
+            words = _whisper_words(wav, language, prompt)
+            _free_gpu()
         if not words:
             raise HTTPException(422, "empty transcript (silent input?)")
-        _free_gpu()  # hand headroom from whisper to the diarizer
 
-        diar = _diarize(wav) if (diarize and _state["diar"] is not None) else None
-        _free_gpu()  # diarization activations done; annotation is tiny
-        if diar is not None:
+        # phase 2: diarization (fresh card, whisper VRAM fully returned)
+        turns, diar_error = None, None
+        if diarize:
+            try:
+                turns_path = root / "turns.json"
+                if USE_WORKERS:
+                    await anyio.to_thread.run_sync(
+                        lambda: _run_worker("diar", wav, turns_path,
+                                            num_speakers=str(num_speakers or "")))
+                    turns = json.loads(turns_path.read_text())
+                else:
+                    turns = _diar_turns(wav, num_speakers or None)
+                    _free_gpu()
+            except Exception as e:
+                # diarization degrades to one speaker; transcription must not
+                turns, diar_error = None, str(e)[:200]
+
+        if turns:
+            prev = None
             for w in words:
-                w["speaker"] = _speaker_for((w["start"], w["end"]), diar)
+                w["speaker"] = prev = _speaker_for((w["start"], w["end"]), turns, prev)
         else:
             for w in words:
                 w["speaker"] = "SPEAKER_00"
@@ -214,9 +279,40 @@ async def transcribe(
                         "word": x["text"]} for x in u["words"]]}
             for u in utts
         ],
-        "diarized": diar is not None,
+        "diarized": bool(turns),
+        "diarization_error": diar_error,
     }
 
 
+# ---------------------------------------------------------------------------
+# worker entry (child processes; one GPU model each, exit frees VRAM)
+# ---------------------------------------------------------------------------
+
+def _worker_main(argv: list[str]) -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--worker", required=True, choices=["whisper", "diar"])
+    ap.add_argument("--in", dest="infile", required=True)
+    ap.add_argument("--out", dest="outfile", required=True)
+    ap.add_argument("--language", default="en")
+    ap.add_argument("--prompt", default="")
+    ap.add_argument("--num-speakers", default="")
+    a = ap.parse_args(argv)
+
+    wav = Path(a.infile)
+    if a.worker == "whisper":
+        data = _whisper_words(wav, a.language, a.prompt)
+    else:
+        n = int(a.num_speakers) if a.num_speakers.strip() else None
+        data = _diar_turns(wav, n)
+    Path(a.outfile).write_text(json.dumps(data))
+    return 0
+
+
 if __name__ == "__main__":
+    if "--worker" in sys.argv:
+        raise SystemExit(_worker_main(sys.argv[1:]))
+    import uvicorn
+
     uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("ASR_PORT", "8100")))
