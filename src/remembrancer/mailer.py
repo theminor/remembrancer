@@ -65,3 +65,32 @@ def send_memo(cfg: dict, memo_docx: str, out_name: str, client: str,
     if refused:
         raise RuntimeError(f"SMTP refused recipient(s) {refused}; document at {memo_docx}")
     return {"to": to, "subject": msg["Subject"], "attachment": out_name}
+
+
+def send_notice(cfg: dict, subject: str, body: str,
+                to_override: str | None = None) -> dict:
+    """Plain-text operational notice (watcher failures etc.) on the same
+    SMTP config as memo delivery."""
+    d = cfg.get("delivery") or {}
+    smtp = d.get("smtp") or {}
+    host = str(smtp.get("host") or "")
+    port = int(smtp.get("port") or 587)
+    user = str(smtp.get("user") or "")
+    password = str(smtp.get("password") or "")
+    to = (to_override or ",".join(d.get("email_to") or [])).strip()
+    if not to or not (host and user and password):
+        raise RuntimeError("send_notice: recipients or delivery.smtp incomplete")
+    msg = EmailMessage()
+    sender_name = str(d.get("sender_name") or "Remembrancer")
+    msg["From"] = f"{sender_name} <{user}>"
+    msg["To"] = to
+    msg["Subject"] = subject
+    msg["Date"] = formatdate(localtime=True)
+    msg.set_content(body)
+    with smtplib.SMTP(host, port, timeout=120) as s:
+        s.starttls(context=ssl.create_default_context())
+        s.login(user, password)
+        refused = s.send_message(msg)
+    if refused:
+        raise RuntimeError(f"SMTP refused notice recipient(s) {refused}")
+    return {"to": to, "subject": subject}

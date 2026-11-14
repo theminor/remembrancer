@@ -85,3 +85,14 @@ delivery:
 
 paths:
   workdir: "~/.remembrancer/jobs"
+
+watch:
+  # Drop folder fed by your sync client (Resilio/Syncthing) from a phone
+  # recorder. `rem watch` scans once and exits - schedule it via cron:
+  #   */2 * * * * /path/to/venv/bin/rem watch >> ~/.remembrancer/watch.log 2>&1
+  folder: "~/Meeting Recordings"
+  stable_secs: 120        # ignore files Resilio/Syncthing is still writing
+  min_bytes: 2048         # skip stubs and empty takes
+  notify_failure: true    # email delivery.* recipients when a file cannot process
+  hotwords: ""            # optional ASR prompt sentence (client names etc.)
+  # email_to:             # uncomment to override delivery.email_to for watcher runs

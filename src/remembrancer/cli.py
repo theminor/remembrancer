@@ -110,6 +110,49 @@ def cmd_status(args) -> int:
     return 0
 
 
+def cmd_watch(args) -> int:
+    from .watcher import Watcher, acquire_lock
+
+    cfg = load_config(args.config)
+    if args.status:
+        w = Watcher(cfg)
+        ledger = w.ledger
+        by_status: dict = {}
+        for path, e in ledger.items():
+            by_status.setdefault(e.get("status", "?"), []).append((path, e))
+        for st, rows in sorted(by_status.items()):
+            print(f"{st}: {len(rows)}")
+            if args.status == "verbose":
+                for path, e in sorted(rows)[-20:]:
+                    err = ("  err: " + str(e.get("error", ""))[:100]) if e.get("error") else ""
+                    print(f"  {Path(path).name}  [{e.get('seen', e.get('mtime', ''))}]{err}")
+        return 0
+
+    if args.folder:
+        cfg.setdefault("watch", {})["folder"] = args.folder
+    if args.min_stable is not None:
+        cfg.setdefault("watch", {})["stable_secs"] = args.min_stable
+    if getattr(args, "to", None):
+        cfg.setdefault("watch", {})["email_to"] = args.to
+
+    lock = acquire_lock(cfg)
+    if lock is None:
+        print("watch: another scan is running; skipping", file=sys.stderr)
+        return 0
+    w = Watcher(cfg, status=lambda m: print(m, file=sys.stderr))
+    if args.retry:
+        import json
+        print(json.dumps(w.retry(args.retry), indent=1))
+        return 0
+    if not w.folder.is_dir():
+        print(f"watch folder missing: {w.folder}", file=sys.stderr)
+        return 2
+    summary = w.scan_once()
+    import json
+    print(json.dumps(summary, indent=1))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         prog="rem",
@@ -145,6 +188,18 @@ def main(argv=None) -> int:
     p.add_argument("job")
     p.add_argument("--config")
     p.set_defaults(fn=cmd_status)
+
+    p = sub.add_parser("watch", help="process new recordings in the synced "
+                       "watch folder (design for cron: one scan per run)")
+    p.add_argument("--config")
+    p.add_argument("--folder", help="override watch.folder")
+    p.add_argument("--min-stable", type=float, default=None,
+                   help="override watch.stable_secs")
+    p.add_argument("--to", help="override recipients for this test run")
+    p.add_argument("--retry", metavar="NAME", help="re-run failed entries matching NAME")
+    p.add_argument("--status", nargs="?", const="brief", choices=["brief", "verbose"],
+                   help="show the watch ledger instead of scanning")
+    p.set_defaults(fn=cmd_watch)
 
     args = ap.parse_args(argv)
     return args.fn(args)
