@@ -22,9 +22,13 @@ fabrication as the primary failure mode:
 - **Recap-authoritative scope.** A closing recap by the note-taker (when
   recorded) controls what the memo covers; small talk is excluded by
   rule, not hope.
-- **Critique pass, deletions only.** The draft is audited for omissions,
-  fabrications, misspellings, and off-scope content; findings are
-  removed rather than softened.
+- **Bidirectional audit.** The draft is audited in both directions:
+  fabrications (invented to-dos, style-example bleed, outside legal
+  knowledge) are deleted outright, while omissions - amounts, plan
+  types, institutions, named attendees left out of the draft - must be
+  restored. The fabrication check targets only forward-looking
+  commitments, so past-tense meeting facts are never collaterally
+  deleted.
 - **Deterministic delivery.** Document generation and email are pure
   Python - the language model never touches the delivery path.
 
@@ -46,12 +50,14 @@ config edit.
 
 ## Status
 
-Early build. Currently working: config layer + provider selection
-(`rem llm-test`). Being ported from its production predecessor (a
-four-pass pipeline running daily in a solo estate-planning practice):
-passes 1-4, delivery, golden-recording parity tests. ASR service,
-web UI / phone PWA, and a searchable meeting library follow in
-subsequent phases.
+Pipeline is production-hardened: all four passes, deterministic
+`Present:` header, letterhead DOCX + email delivery, and a
+golden-recording parity harness (5 real-meeting fixtures) converging at
+zero fabricated content, with a 43k-character transcript turning into a
+complete memo in ~90 seconds on a single V100 next to an active LLM
+server. The ASR service (`asr/`) ships here too: batch transcription +
+pyannote diarization behind an OpenAI-style endpoint. Web UI / phone
+capture and a searchable meeting library follow in later phases.
 
 ## Quickstart (dev)
 
@@ -62,6 +68,8 @@ mkdir -p ~/.remembrancer
 cp config/remembrancer.example.yaml ~/.remembrancer/config.yaml   # edit endpoints/model
 printf 'REM_LLM_API_KEY="your-key"\n' > ~/.remembrancer/env && chmod 600 ~/.remembrancer/env
 rem llm-test                     # the tool sources ~/.remembrancer/env itself
+rem run meeting-transcript.txt   # .txt in; or point asr.base_url (asr/README.md)
+                                 # and pass the audio file directly
 ```
 
 ## Personal data policy

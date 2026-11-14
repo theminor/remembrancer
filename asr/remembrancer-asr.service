@@ -1,0 +1,18 @@
+# remembrancer-asr.service - deploy as ~/.config/systemd/user/remembrancer-asr.service
+# (or a system unit under /etc/systemd/system with User=). Replace %USER% and paths.
+[Unit]
+Description=Remembrancer batch ASR (transcription + diarization)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/%USER%/remembrancer-asr
+ExecStart=/home/%USER%/remembrancer-asr/.venv/bin/python /home/%USER%/remembrancer-asr/server.py
+EnvironmentFile=-/home/%USER%/remembrancer-asr/env
+Restart=on-failure
+RestartSec=5
+# keep the process from being OOM-killed against page-cache pressure during loads
+OOMPolicy=stop
+
+[Install]
+WantedBy=default.target

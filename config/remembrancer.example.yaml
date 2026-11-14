@@ -56,6 +56,11 @@ asr:
   base_url: "http://asr-host.internal:8100/v1"
   api_key: "${REM_ASR_API_KEY:-}"
   model: "large-v3"
+  diarize: true
+  language: "en"
+  # hotwords: one short spoken-style sentence (client names, matter,
+  # agenda) fed to Whisper's initial_prompt; per-run override: --prompt
+  hotwords: ""
   glossary: "~/.remembrancer/glossary.yaml"   # proper names + domain
                                               # terms -> ASR initial_prompt
 

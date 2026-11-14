@@ -1,7 +1,9 @@
 """`rem` command line (Remembrancer).
 
 Commands:
-  rem run INPUT      transcript file (or - for stdin) -> memo docx + email
+  rem run INPUT      transcript .txt OR audio file (m4a/mp3/wav/...) ->
+                     memo docx + email; audio goes through the
+                     remembrancer-asr service configured at asr.base_url
   rem status JOB     show a job's checkpoint artifacts
   rem llm-test       verify the configured OpenAI-compatible endpoint answers
 """
@@ -45,13 +47,27 @@ def cmd_run(args) -> int:
         if not p.is_file():
             print(f"input not found: {p}", file=sys.stderr)
             return 2
-        if p.suffix.lower() in {".m4a", ".mp3", ".wav", ".opus", ".ogg", ".aac"}:
-            print(
-                "audio input needs the ASR service (phase 2); for now transcribe "
-                "first and pass the .txt", file=sys.stderr,
+        if p.suffix.lower() in {".m4a", ".mp3", ".wav", ".opus", ".ogg",
+                                ".aac", ".webm", ".mp4", ".3gp"}:
+            asr_cfg = cfg.get("asr") or {}
+            base = asr_cfg.get("base_url")
+            if not base:
+                print("audio input needs asr.base_url in config "
+                      "(remembrancer-asr service)", file=sys.stderr)
+                return 2
+            from .asr_client import transcribe
+
+            print(f"transcribing {p.name} via {base} ...", file=sys.stderr)
+            transcript, _segments = transcribe(
+                p, base,
+                diarize=bool(asr_cfg.get("diarize", True)),
+                language=asr_cfg.get("language", "en"),
+                prompt=args.prompt or asr_cfg.get("hotwords") or None,
+                api_key=(asr_cfg.get("api_key") or None),
             )
-            return 2
-        transcript = p.read_text(encoding="utf-8", errors="replace")
+            print(f"transcript: {len(transcript)} chars", file=sys.stderr)
+        else:
+            transcript = p.read_text(encoding="utf-8", errors="replace")
 
     workdir = (cfg.get("paths") or {}).get("workdir") or "~/.remembrancer/jobs"
     job_id = args.job or (datetime.now().strftime("%Y%m%d-%H%M%S") + "-meeting")
@@ -121,6 +137,8 @@ def main(argv=None) -> int:
     p.add_argument("--dry-run", action="store_true",
                    help="build the docx but send no email")
     p.add_argument("--to", help="override recipients (comma-separated)")
+    p.add_argument("--prompt", help="ASR hotword sentence for audio input "
+                   "(names/roster/agenda; overrides asr.hotwords)")
     p.set_defaults(fn=cmd_run)
 
     p = sub.add_parser("status", help="show a job's checkpoint artifacts")
