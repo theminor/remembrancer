@@ -60,6 +60,9 @@ class Watcher:
         self.notify_failure = bool(w.get("notify_failure", True))
         self.hotwords = str(w.get("hotwords") or "") or None
         self.to_override = w.get("email_to") or None
+        # processing gate: false = scan reports but never processes.
+        # Useful while a first bulk sync of a pre-existing library lands.
+        self.active = bool(w.get("active", True))
         home = Path(os.path.expanduser("~/.remembrancer"))
         self.ledger_path = home / "watch_ledger.json"
         self.ledger: dict = {}
@@ -68,6 +71,28 @@ class Watcher:
                 self.ledger = json.loads(self.ledger_path.read_text())
             except Exception:
                 self.ledger = {}
+
+    def baseline(self) -> int:
+        """Mark every currently-stable candidate as seen-without-processing.
+        Run once after a pre-existing recording library has finished
+        syncing, so the backlog is acknowledged but never memoized."""
+        now = datetime.now().timestamp()
+        n = 0
+        if self.folder.is_dir():
+            for p in sorted(self.folder.iterdir()):
+                if not p.is_file() or not _is_candidate(p.name):
+                    continue
+                st = p.stat()
+                if st.st_size < self.min_bytes or now - st.st_mtime < self.stable_secs:
+                    continue
+                self.ledger[str(p)] = {
+                    "size": st.st_size, "mtime": int(st.st_mtime),
+                    "status": "baseline_skipped",
+                    "seen": datetime.now().isoformat(timespec="seconds"),
+                }
+                n += 1
+        self._save()
+        return n
 
     def _save(self) -> None:
         tmp = self.ledger_path.with_suffix(".tmp")
@@ -86,7 +111,7 @@ class Watcher:
             if st.st_size < self.min_bytes or now - st.st_mtime < self.stable_secs:
                 continue
             entry = self.ledger.get(str(p))
-            if entry and entry.get("size") == st.st_size and entry.get("status") in ("done", "failed"):
+            if entry and entry.get("size") == st.st_size and entry.get("status") in ("done", "failed", "baseline_skipped"):
                 continue
             out.append(p)
         return out
@@ -127,6 +152,9 @@ class Watcher:
         files = self.pending()
         summary = {"scanned_folder": str(self.folder), "ready": len(files),
                    "done": [], "failed": []}
+        if not self.active:
+            summary["note"] = "watch.active=false - reporting only, nothing processed"
+            return summary
         for p in files:
             st = p.stat()
             entry: dict = {"size": st.st_size, "mtime": int(st.st_mtime),

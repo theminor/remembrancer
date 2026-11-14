@@ -93,6 +93,9 @@ watch:
   folder: "~/Meeting Recordings"
   stable_secs: 120        # ignore files Resilio/Syncthing is still writing
   min_bytes: 2048         # skip stubs and empty takes
+  active: true            # false = report only, never process (use while a
+                          # pre-existing library finishes its first sync;
+                          # then run `rem watch --baseline` and flip to true)
   notify_failure: true    # email delivery.* recipients when a file cannot process
   hotwords: ""            # optional ASR prompt sentence (client names etc.)
   # email_to:             # uncomment to override delivery.email_to for watcher runs

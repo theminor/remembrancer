@@ -140,6 +140,10 @@ def cmd_watch(args) -> int:
         print("watch: another scan is running; skipping", file=sys.stderr)
         return 0
     w = Watcher(cfg, status=lambda m: print(m, file=sys.stderr))
+    if args.baseline:
+        n = w.baseline()
+        print(f"baseline: {n} existing recordings marked as seen-without-processing")
+        return 0
     if args.retry:
         import json
         print(json.dumps(w.retry(args.retry), indent=1))
@@ -197,6 +201,9 @@ def main(argv=None) -> int:
                    help="override watch.stable_secs")
     p.add_argument("--to", help="override recipients for this test run")
     p.add_argument("--retry", metavar="NAME", help="re-run failed entries matching NAME")
+    p.add_argument("--baseline", action="store_true",
+                   help="mark all existing stable recordings as seen, without "
+                        "processing them (run once after importing a library)")
     p.add_argument("--status", nargs="?", const="brief", choices=["brief", "verbose"],
                    help="show the watch ledger instead of scanning")
     p.set_defaults(fn=cmd_watch)
