@@ -63,6 +63,11 @@ class Watcher:
         # processing gate: false = scan reports but never processes.
         # Useful while a first bulk sync of a pre-existing library lands.
         self.active = bool(w.get("active", True))
+        # delete the synced source file after a successful run (the job dir
+        # keeps its own copy subject to audio_retention_days). Failed files
+        # are ALWAYS kept - they are needed for --retry.
+        self.delete_after_process = bool(w.get("delete_after_process", False))
+        self.retention_days = float((cfg.get("paths") or {}).get("audio_retention_days", 30))
         home = Path(os.path.expanduser("~/.remembrancer"))
         self.ledger_path = home / "watch_ledger.json"
         self.ledger: dict = {}
@@ -148,7 +153,39 @@ class Watcher:
         result = pipe.run(transcript, job, dry_run=False, email_to=self.to_override)
         return {"job": job_id, "result": {k: str(v) for k, v in (result or {}).items()}}
 
+    def reap_job_audio(self) -> int:
+        """Delete stashed source audio inside job dirs older than
+        audio_retention_days. Memos, transcripts and facts are kept forever;
+        only the raw audio ages out (discovery/privilege hygiene)."""
+        import time
+        workdir = Path(os.path.expanduser(
+            (self.cfg.get("paths") or {}).get("workdir") or "~/.remembrancer/jobs"))
+        n, cutoff = 0, time.time() - self.retention_days * 86400
+        if not workdir.is_dir():
+            return 0
+        for job in workdir.iterdir():
+            for f in job.glob("source.*"):
+                if f.is_file() and f.stat().st_mtime < cutoff:
+                    try:
+                        f.unlink()
+                        n += 1
+                    except OSError:
+                        pass
+        return n
+
     def scan_once(self) -> dict:
+        # resurrection guard: a deleted-after-processing file that the phone
+        # re-pushes is removed again without re-processing (ledger stays done)
+        if self.delete_after_process:
+            for path, entry in self.ledger.items():
+                if entry.get("status") == "done" and entry.get("source_deleted"):
+                    p = Path(path)
+                    try:
+                        if p.is_file() and p.stat().st_size == entry.get("size"):
+                            p.unlink()
+                            self.status(f"watch: re-removed resurrected {p.name}")
+                    except OSError:
+                        pass
         files = self.pending()
         summary = {"scanned_folder": str(self.folder), "ready": len(files),
                    "done": [], "failed": []}
@@ -163,6 +200,12 @@ class Watcher:
                 out = self.process(p)
                 entry.update(status="done", **out)
                 summary["done"].append({"file": p.name, "job": out["job"]})
+                if self.delete_after_process:
+                    try:
+                        p.unlink()
+                        entry["source_deleted"] = True
+                    except OSError as de:
+                        self.status(f"watch: could not delete processed source {p.name}: {de}")
             except Exception as e:
                 entry.update(status="failed", error=str(e)[:400])
                 summary["failed"].append({"file": p.name, "error": str(e)[:200]})

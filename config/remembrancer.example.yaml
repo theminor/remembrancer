@@ -98,4 +98,9 @@ watch:
                           # then run `rem watch --baseline` and flip to true)
   notify_failure: true    # email delivery.* recipients when a file cannot process
   hotwords: ""            # optional ASR prompt sentence (client names etc.)
+  delete_after_process: false  # true = remove the synced source file after a
+                          # successful run (failed files are always kept for
+                          # --retry; a re-pushed copy is silently re-removed)
+                          # job dirs keep their own audio copy for
+                          # paths.audio_retention_days (default 30)
   # email_to:             # uncomment to override delivery.email_to for watcher runs

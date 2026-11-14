@@ -155,6 +155,9 @@ def cmd_watch(args) -> int:
         return 2
     summary = w.scan_once()
     import json
+    reaped = w.reap_job_audio()
+    if reaped:
+        summary["job_audio_reaped"] = reaped
     print(json.dumps(summary, indent=1))
     return 0
 
