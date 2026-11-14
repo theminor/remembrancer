@@ -132,6 +132,8 @@ def cmd_watch(args) -> int:
         cfg.setdefault("watch", {})["folder"] = args.folder
     if args.min_stable is not None:
         cfg.setdefault("watch", {})["stable_secs"] = args.min_stable
+    if getattr(args, "enable", False):
+        cfg.setdefault("watch", {})["active"] = True
     if getattr(args, "to", None):
         cfg.setdefault("watch", {})["email_to"] = args.to
 
@@ -204,6 +206,9 @@ def main(argv=None) -> int:
     p.add_argument("--baseline", action="store_true",
                    help="mark all existing stable recordings as seen, without "
                         "processing them (run once after importing a library)")
+    p.add_argument("--enable", action="store_true",
+                   help="process this run even when watch.active=false "
+                        "(supervised one-off; does not change the config)")
     p.add_argument("--status", nargs="?", const="brief", choices=["brief", "verbose"],
                    help="show the watch ledger instead of scanning")
     p.set_defaults(fn=cmd_watch)
