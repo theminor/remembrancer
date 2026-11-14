@@ -21,13 +21,19 @@ GET  /health
 ```bash
 python3.12 -m venv .venv
 .venv/bin/pip install "torch==2.14.1" --index-url https://download.pytorch.org/whl/cu126
-.venv/bin/pip install "ctranslate2>=4.5,<5" faster-whisper "pyannote.audio>=3.3,<4" \
+.venv/bin/pip install "ctranslate2>=4.5,<5" faster-whisper "pyannote.audio==3.3.2" \
     fastapi "uvicorn[standard]" python-multipart soundfile huggingface_hub
+.venv/bin/pip install "torchcodec==0.17.0+cu126" --index-url https://download.pytorch.org/whl/cu126
 ```
 
 > Volta (V100) note: pin torch to the last cu126 wheel line (`==2.14.1`);
 > newer CUDA wheels drop `sm_70` kernels and fail at inference time with
-> "no kernel image is available".
+> "no kernel image is available". The cu126 torchaudio (2.11.0) dropped
+> the legacy `info`/`AudioMetaData`/`backend=` surface pyannote 3.3
+> needs - `compat_torchaudio.py` restores it; server.py imports it for
+> you. Let pip's resolver keep pyannote off the newest torchaudio:
+> plain `pip install pyannote.audio` pulls a CUDA-13 torchaudio that
+> cannot load beside cu126 torch.
 
 `env` file (referenced by the systemd unit):
 

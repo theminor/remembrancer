@@ -32,10 +32,17 @@ Environment:
 from __future__ import annotations
 
 import os
+import gc
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+
+# must precede any pyannote/torchaudio import (legacy API restoration)
+try:
+    import compat_torchaudio  # noqa: F401
+except ModuleNotFoundError:  # packaged installs may not ship the shim dir
+    pass
 
 os.environ.setdefault("HF_HOME", str(Path.home() / ".cache" / "huggingface"))
 if os.environ.get("ASR_DEVICE") is not None and "CUDA_VISIBLE_DEVICES" not in os.environ:
@@ -64,8 +71,13 @@ def _load() -> None:
         try:
             from pyannote.audio import Pipeline
 
-            p = Pipeline.from_pretrained(
-                DIAR_ID, token=os.environ.get("HF_TOKEN") or None)
+            # pyannote 3.3.x: huggingface_hub picks the token up from the
+            # HF_TOKEN env var; older signatures want use_auth_token=.
+            try:
+                p = Pipeline.from_pretrained(DIAR_ID)
+            except TypeError:
+                p = Pipeline.from_pretrained(
+                    DIAR_ID, use_auth_token=os.environ.get("HF_TOKEN") or None)
             if p is None:
                 raise RuntimeError(
                     "pipeline could not be loaded (gated model? set HF_TOKEN)")
@@ -90,6 +102,15 @@ def health() -> dict:
     }
 
 
+def _free_gpu() -> None:
+    """Whisper (CTranslate2) and pyannote share one card's free headroom;
+    return transient activations between phases so repeated requests do not
+    ratchet into OOM."""
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 def _to_wav(src: Path) -> Path:
     """Normalize any input (m4a/webm/mp3/wav) to 16 kHz mono PCM."""
     dst = src.with_suffix(".r16.wav")
@@ -101,8 +122,16 @@ def _to_wav(src: Path) -> Path:
 
 
 def _diarize(wav: Path):
-    ann = _state["diar"](str(wav))
-    return ann  # pyannote Annotation: turn(speaker, start, end)
+    out = _state["diar"](str(wav))
+    # pyannote 4 returns a DiarizeOutput wrapper; 3.x returned the
+    # Annotation directly. Normalize to something with .itertracks().
+    if hasattr(out, "itertracks"):
+        return out
+    for attr in ("annotation", "speaker_diarization", "exclusive_speaker_diarization"):
+        inner = getattr(out, attr, None)
+        if inner is not None and hasattr(inner, "itertracks"):
+            return inner
+    raise RuntimeError(f"unexpected diarization output type: {type(out)!r}")
 
 
 def _speaker_for(span, diar) -> str:
@@ -162,8 +191,10 @@ async def transcribe(
                 words.append({"start": w.start, "end": w.end, "text": w.word})
         if not words:
             raise HTTPException(422, "empty transcript (silent input?)")
+        _free_gpu()  # hand headroom from whisper to the diarizer
 
         diar = _diarize(wav) if (diarize and _state["diar"] is not None) else None
+        _free_gpu()  # diarization activations done; annotation is tiny
         if diar is not None:
             for w in words:
                 w["speaker"] = _speaker_for((w["start"], w["end"]), diar)
