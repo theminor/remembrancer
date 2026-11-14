@@ -165,6 +165,39 @@ def client_from_facts(facts):
     return None
 
 
+def add_present_line(memo: str, facts_json) -> str:
+    """Insert a deterministic 'Present:' header line built straight from the
+    extracted attendees array (no LLM in the path). Names keep whatever form
+    the transcript supported; role annotations in parentheses are stripped."""
+    if re.search(r"(?im)^present:", memo or ""):
+        return memo
+    try:
+        data = json.loads(facts_json) if isinstance(facts_json, str) else facts_json
+    except Exception:
+        return memo
+    names: list[str] = []
+    for a in (data or {}).get("attendees") or []:
+        nm = re.sub(r"\s*\([^)]*\)", "", str(a.get("name", "") if isinstance(a, dict) else a))
+        nm = nm.strip().strip("*# ")
+        if nm and nm.lower() not in {"attorney", "staff", "unknown", "n/a"} and nm not in names:
+            names.append(nm)
+    if not names:
+        return memo
+    lines = memo.split("\n")
+    hdr = re.compile(r"^(To|From|Date|Re|Cc|Bcc|AI Disclaimer):", re.I)
+    last = None
+    for i, ln in enumerate(lines[:25]):
+        if hdr.match(ln.strip()):
+            last = i
+    if last is None:
+        return memo
+    # place Present: just above the AI disclaimer when it closes the header
+    idx = next((i for i in range(last, -1, -1)
+                if lines[i].strip().lower().startswith("ai disclaimer")), last + 1)
+    lines.insert(idx, "Present: " + ", ".join(names))
+    return "\n".join(lines)
+
+
 def memo_header_facts(memo: str):
     """(client full name, raw meeting date) from the memo header."""
     m = re.search(r"To:\s*File of\s+(.+)", memo or "")
@@ -407,6 +440,7 @@ class Pipeline:
                 self.status("Pass 3/4 - correcting memorandum...")
                 memo = self._llm("revise", sys_draft, shared_prefix + self.prompts.revise_tail(draft, critique))
         memo = plain(memo)
+        memo = add_present_line(memo, facts)
         job.write("memo", memo)
         return memo
 
