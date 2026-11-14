@@ -45,7 +45,9 @@ STOP = {
 
 
 def expected_tokens(memo: str):
-    nums = set(NUM.findall(memo))
+    # NUM can capture sentence punctuation glued to the number ("$1,800,");
+    # strip it so substring matching against our memo is fair
+    nums = {n.rstrip(".,;:") for n in NUM.findall(memo)}
     props = {}
     for m in PROP.findall(memo):
         t = re.sub(r"\s+", " ", m).strip()
