@@ -48,8 +48,29 @@ def _expand(value):
     return value
 
 
+def _load_envfile():
+    """Source ~/.remembrancer/env (KEY=VALUE lines, optional 'export ' prefix,
+    '#' comments) into os.environ via setdefault, so a plain `rem run` works
+    without shell exports. Keep that file chmod 600."""
+    p = Path.home() / ".remembrancer" / "env"
+    if not p.is_file():
+        return
+    for line in p.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        k, sep, v = line.partition("=")
+        k = k.strip()
+        if k and sep:
+            os.environ.setdefault(k, v.strip().strip('"').strip("'"))
+
+
 def load_config(path: str | os.PathLike | None = None) -> dict:
     import yaml
+
+    _load_envfile()
 
     p = Path(
         path

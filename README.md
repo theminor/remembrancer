@@ -58,9 +58,10 @@ subsequent phases.
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e .
-cp config/remembrancer.example.yaml ~/.remembrancer/config.yaml  # edit endpoints/model
-export REM_LLM_API_KEY=***      # if your server wants a key
-rem llm-test                         # verifies the configured endpoint
+mkdir -p ~/.remembrancer
+cp config/remembrancer.example.yaml ~/.remembrancer/config.yaml   # edit endpoints/model
+printf 'REM_LLM_API_KEY="your-key"\n' > ~/.remembrancer/env && chmod 600 ~/.remembrancer/env
+rem llm-test                     # the tool sources ~/.remembrancer/env itself
 ```
 
 ## Personal data policy
