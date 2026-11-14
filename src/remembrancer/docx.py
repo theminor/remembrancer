@@ -22,7 +22,7 @@ import re
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.shared import Pt
+from docx.shared import Inches, Pt
 
 _BOLD_SPAN = re.compile(r"\*\*(.+?)\*\*")
 
@@ -76,6 +76,7 @@ def build_docx(memo_markdown: str, template_path: str, out_path: str,
     lines = memo_markdown.splitlines()
     placed_title = False
     prev_blank = True  # document start counts as a break
+    section = ""        # lowercase text of the last heading seen
     for line in lines:
         s = line.strip()
         if not s:
@@ -94,6 +95,23 @@ def build_docx(memo_markdown: str, template_path: str, out_path: str,
             prev_blank = False
             continue
 
+        # memo header block: bold label + tab to a fixed stop so the values
+        # form a clean column (hanging indent keeps wrapped lines aligned)
+        mm = _META_LINE.match(s)
+        if mm and placed_title:
+            label = mm.group(1) + ":"
+            rest = s[mm.end():].strip()
+            p = doc.add_paragraph()
+            pf = p.paragraph_format
+            pf.left_indent = Inches(1.9)
+            pf.first_line_indent = Inches(-1.9)
+            pf.tab_stops.add_tab_stop(Inches(1.9))
+            p.add_run(label).bold = True
+            p.add_run("\t")
+            _add_runs(p, rest)
+            prev_blank = False
+            continue
+
         if s.startswith("- ") and bullet:
             p = doc.add_paragraph(style=bullet)
             _add_runs(p, s[2:].strip())
@@ -108,14 +126,19 @@ def build_docx(memo_markdown: str, template_path: str, out_path: str,
             p.paragraph_format.space_before = Pt(14)
             p.paragraph_format.space_after = Pt(4)
             p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            section = s.lower()
             prev_blank = False
             continue
 
         p = doc.add_paragraph()
         _add_runs(p, s)
         # house style: full justification for everything but the title;
-        # single-line paragraphs (header block) are visually unaffected
+        # single-line paragraphs are visually unaffected
         p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+        # the prose section gets real paragraph spacing (the template's
+        # Normal style carries none); other sections stay tight by design
+        if section == "meeting summary":
+            p.paragraph_format.space_after = Pt(11)
         prev_blank = False
 
     if title:
