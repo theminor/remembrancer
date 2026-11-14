@@ -31,13 +31,16 @@ from remembrancer.config import load_config          # noqa: E402
 from remembrancer.pipeline import Job, Pipeline      # noqa: E402
 
 NUM = re.compile(
-    r"\$\s?\d[\d,]*(?:\.\d+)?|\b\d+(?:\.\d+)?\s?%|\b\d{1,2}/\d{1,2}/\d{2,4}\b|\b\d[\d,]{2,}\b"
+    r"\$\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:million|billion|thousand))?|\b\d+(?:\.\d+)?\s?%|\b\d{1,2}/\d{1,2}/\d{2,4}\b|\b\d[\d,]{2,}\b"
 )
 PROP = re.compile(r"\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,}){0,3}\b")
 STOP = {
     "Key Drafting Data", "Open Items", "Meeting Summary", "Memorandum",
     "AI Disclaimer", "This Memorandum", "The Memorandum", "Meeting With",
     "Power Of Attorney", "Health Care", "Social Security", "Internal Revenue",
+    # sentence-initial function words that PROP miscounts as proper nouns
+    "She", "For", "Client", "Clients", "The Client", "The Clients",
+    "His", "Her", "Their", "Our", "We", "They", "This Meeting",
 }
 
 
