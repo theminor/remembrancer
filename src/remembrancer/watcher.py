@@ -249,6 +249,12 @@ class Watcher:
                 res = self.process(p)
                 self.ledger[str(p)] = {"size": st.st_size, "mtime": int(st.st_mtime),
                                        "status": "done", **res}
+                if self.delete_after_process:
+                    try:
+                        p.unlink()
+                        self.ledger[str(p)]["source_deleted"] = True
+                    except OSError:
+                        pass
                 out["done"].append(res)
             except Exception as e:
                 self.ledger[str(p)] = {"size": st.st_size, "mtime": int(st.st_mtime),
