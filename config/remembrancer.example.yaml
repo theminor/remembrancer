@@ -104,3 +104,10 @@ watch:
                           # job dirs keep their own audio copy for
                           # paths.audio_retention_days (default 30)
   # email_to:             # uncomment to override delivery.email_to for watcher runs
+
+server:
+  # HTTP API for capture clients (Android app, web page): uploads + job
+  # status. Bind to your Tailscale IP to reach phones without exposing
+  # anything publicly; the tailnet ACLs are the authentication.
+  bind: "100.0.0.0"        # your node's tailscale address
+  port: 8401

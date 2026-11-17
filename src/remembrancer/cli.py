@@ -162,6 +162,19 @@ def cmd_watch(args) -> int:
     return 0
 
 
+def cmd_serve(args) -> int:
+    import uvicorn
+
+    from .server import create_app
+
+    cfg = load_config(args.config)
+    srv = cfg.get("server") or {}
+    host = args.bind or str(srv.get("bind") or "127.0.0.1")
+    port = int(args.port or srv.get("port") or 8401)
+    uvicorn.run(create_app(cfg), host=host, port=port)
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         prog="rem",
@@ -215,6 +228,14 @@ def main(argv=None) -> int:
     p.add_argument("--status", nargs="?", const="brief", choices=["brief", "verbose"],
                    help="show the watch ledger instead of scanning")
     p.set_defaults(fn=cmd_watch)
+
+    p = sub.add_parser("serve", help="run the remembrancer-server HTTP API "
+                       "(uploads + job status for the mobile app)")
+    p.add_argument("--config")
+    p.add_argument("--bind", help="host to bind (default server.bind; use "
+                   "the Tailscale IP to reach it from phones)")
+    p.add_argument("--port", type=int)
+    p.set_defaults(fn=cmd_serve)
 
     args = ap.parse_args(argv)
     return args.fn(args)

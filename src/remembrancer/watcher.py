@@ -131,7 +131,18 @@ class Watcher:
         if not base:
             raise RuntimeError("watch: asr.base_url is not configured")
         st = p.stat()
-        job_id = f"{_slug(p.name)}-{datetime.fromtimestamp(st.st_mtime):%Y%m%d-%H%M%S}"
+        # upload metadata sidecar (written by remembrancer-server before the
+        # audio file became stable): custom job id, per-matter hotwords,
+        # optional recipient override. Absent for plain folder drops.
+        side = p.parent / (p.name + ".meta.json")
+        meta: dict = {}
+        if side.is_file():
+            try:
+                meta = json.loads(side.read_text())
+            except Exception:
+                self.status(f"watch: ignoring corrupt sidecar for {p.name}")
+        job_id = str(meta.get("job_id") or
+                     f"{_slug(p.name)}-{datetime.fromtimestamp(st.st_mtime):%Y%m%d-%H%M%S}")
         workdir = (cfg.get("paths") or {}).get("workdir") or "~/.remembrancer/jobs"
         job = Job(workdir, job_id)
 
@@ -147,11 +158,14 @@ class Watcher:
             p, base,
             diarize=bool(asr.get("diarize", True)),
             language=asr.get("language", "en"),
-            prompt=self.hotwords or asr.get("hotwords") or None,
+            prompt=str(meta.get("hotwords") or "") or self.hotwords
+                     or asr.get("hotwords") or None,
         )
         pipe = Pipeline(cfg, status=self.status)
-        result = pipe.run(transcript, job, dry_run=False, email_to=self.to_override)
-        return {"job": job_id, "result": {k: str(v) for k, v in (result or {}).items()}}
+        result = pipe.run(transcript, job, dry_run=False,
+                          email_to=str(meta.get("email_to") or "") or self.to_override)
+        return {"job": job_id, "job_id": job_id,
+                "result": {k: str(v) for k, v in (result or {}).items()}}
 
     def reap_job_audio(self) -> int:
         """Delete stashed source audio inside job dirs older than
@@ -204,6 +218,9 @@ class Watcher:
                     try:
                         p.unlink()
                         entry["source_deleted"] = True
+                        side_if = p.parent / (p.name + ".meta.json")
+                        if side_if.is_file():
+                            side_if.unlink()
                     except OSError as de:
                         self.status(f"watch: could not delete processed source {p.name}: {de}")
             except Exception as e:

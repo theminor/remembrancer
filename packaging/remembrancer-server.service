@@ -1,0 +1,15 @@
+# remembrancer-server.service - deploy to /etc/systemd/system/ (replace %USER%)
+[Unit]
+Description=Remembrancer API (mobile uploads + job status)
+After=network-online.target
+
+[Service]
+Type=simple
+User=%USER%
+WorkingDirectory=/home/%USER%
+ExecStart=/path/to/remembrancer/.venv/bin/rem serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
