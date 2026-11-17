@@ -1,0 +1,199 @@
+package com.remembrancer.mobile.ui
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.navigation.NavHostController
+import com.remembrancer.mobile.SessionRecord
+import com.remembrancer.mobile.SessionsStore
+import com.remembrancer.mobile.SettingsStore
+import com.remembrancer.mobile.record.RecordService
+import com.remembrancer.mobile.record.RecordStateFlow
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private fun fmtClock(ms: Long): String {
+    val t = ms / 1000
+    return String.format(Locale.US, "%d:%02d", t / 60, t % 60)
+}
+
+fun sendService(ctx: Context, action: String, sid: String? = null,
+                client: String? = null) {
+    val i = Intent(ctx, RecordService::class.java).setAction(action)
+    if (sid != null) i.putExtra(RecordService.EXTRA_SID, sid)
+    if (client != null) i.putExtra(RecordService.EXTRA_CLIENT, client)
+    ContextCompat.startForegroundService(ctx, i)
+}
+
+@Composable
+fun RecordTab(nav: NavHostController) {
+    val ctx = LocalContext.current
+    val snap by RecordStateFlow.snapshot.collectAsState()
+    val settings = remember { SettingsStore(ctx) }
+    val appSettings by settings.flow.collectAsState(initial = null)
+    var client by remember { mutableStateOf("") }
+    var pending by remember { mutableStateOf(listOf<SessionRecord>()) }
+
+    LaunchedEffect(snap.state, snap.sid) {
+        pending = SessionsStore.load()
+            .filter { it.state == SessionRecord.AWAITING ||
+                      it.state == SessionRecord.FAILED ||
+                      it.state == SessionRecord.QUEUED }
+            .sortedByDescending { it.startedAtMs }
+    }
+
+    val micLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) sendService(ctx, RecordService.ACTION_START, client = client.trim())
+    }
+
+    Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+        .padding(20.dp)) {
+
+        OutlinedTextField(
+            value = client, onValueChange = { client = it },
+            label = { Text("Client / matter (optional)") },
+            enabled = snap.state == "idle",
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        val hist = appSettings?.clientHistory ?: emptyList()
+        if (snap.state == "idle" && hist.isNotEmpty()) {
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState())
+                .padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                hist.take(5).forEach { h ->
+                    AssistChip(onClick = { client = h }, label = { Text(h) })
+                }
+            }
+        }
+
+        Spacer(Modifier.height(24.dp))
+
+        if (snap.state == "idle") {
+            Button(onClick = {
+                val ok = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+                if (ok) sendService(ctx, RecordService.ACTION_START, client = client.trim())
+                else micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }, modifier = Modifier.fillMaxWidth().height(72.dp)) {
+                Text("Record", style = MaterialTheme.typography.headlineSmall)
+            }
+        } else {
+            LiveTimer(snap.state)
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = {
+                    sendService(ctx, if (snap.state == "recording")
+                        RecordService.ACTION_PAUSE else RecordService.ACTION_RESUME)
+                }, modifier = Modifier.weight(1f)) {
+                    Text(if (snap.state == "recording") "Pause" else "Resume")
+                }
+                OutlinedButton(onClick = {
+                    sendService(ctx, RecordService.ACTION_MARKER)
+                }, modifier = Modifier.weight(1f)) {
+                    Text("Marker")
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Button(onClick = { sendService(ctx, RecordService.ACTION_STOP) },
+                modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Text("Stop", style = MaterialTheme.typography.titleMedium)
+            }
+            if (snap.state == "paused") Text(
+                "paused - resume to continue, stop to finish",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.typography.bodySmall.color,
+                modifier = Modifier.padding(top = 8.dp))
+        }
+
+        if (pending.isNotEmpty()) {
+            Spacer(Modifier.height(28.dp))
+            Text("Not sent yet", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            pending.forEach { s ->
+                Card(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    .clickable {
+                        com.remembrancer.mobile.MainActivity.reviewedSid.value = s.id
+                        nav.navigate("review")
+                    }) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(s.client.ifBlank { s.id },
+                             style = MaterialTheme.typography.titleSmall)
+                        Text(SimpleDateFormat("MMM d, HH:mm", Locale.US)
+                            .format(Date(s.startedAtMs)) +
+                            " - ${s.segments.size} seg - " +
+                            fmtClock((s.activeSec() * 1000).toLong()),
+                            style = MaterialTheme.typography.bodySmall)
+                        when (s.state) {
+                            SessionRecord.QUEUED -> Text("queued for sending...",
+                                color = Color(0xFFB26A00))
+                            SessionRecord.FAILED -> Text("failed: ${s.lastError}",
+                                color = Color(0xFFB00020),
+                                style = MaterialTheme.typography.bodySmall)
+                            SessionRecord.AWAITING -> Text("waiting for you to send",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveTimer(state: String) {
+    var now by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(state) {
+        while (state == "recording") {
+            now = SystemClock.elapsedRealtime()
+            kotlinx.coroutines.delay(500)
+        }
+    }
+    val snap = RecordStateFlow.snapshot.value
+    Text(
+        text = fmtClock(snap.activeMs(now)) +
+                if (state == "paused") "  (paused)" else "",
+        style = MaterialTheme.typography.displayMedium,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}

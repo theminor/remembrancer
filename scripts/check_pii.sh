@@ -29,14 +29,16 @@ files=$(git ls-files --cached --others --exclude-standard 2>/dev/null)
 
 # email-shaped strings minus placeholder domains (checked separately:
 # POSIX ERE has no lookahead)
-out=$(echo "$files" | grep -v check_pii | xargs -r grep -IHnoE \
+out=$(echo "$files" | grep -v -e check_pii -e gradlew | xargs -r grep -IHnoE \
   "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}" 2>/dev/null \
   | grep -vE "@(example\.com|test\.|email\.com)" || true)
 if [ -n "$out" ]; then echo "PII HIT (email address):"; echo "$out" | head -20; fail=1; fi
 
 for p in "$P2" "$P3" "$P4" "$P5"; do
+  # gradlew: stock Gradle wrapper; its doc URLs trip the token-shape rule.
+  # The file is vendor-generated; diff it against any gradle release instead.
   hits=$(echo "$files" | grep -v -e "^${SELF_REL}$" -e "^$SELF_ABS$" \
-    -e "^${LOCAL_PATTERNS}$" -e "check_pii" || true)
+    -e "^${LOCAL_PATTERNS}$" -e "check_pii" -e "gradlew" || true)
   out=$(echo "$hits" | xargs -r grep -IHnE "$p" 2>/dev/null \
     | grep -v "check_pii" || true)
   if [ -n "$out" ]; then
