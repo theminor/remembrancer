@@ -22,8 +22,10 @@ P4="[A-Za-z0-9+/]{40,}={0,2}"                                                  #
 P5="g[hp]_[A-Za-z0-9]{30,}"                                                    # provider key prefixes
 
 fail=0
-files=$( { git ls-files 2>/dev/null; find . -type f \
-  -not -path "./.git/*" -not -path "./.venv/*"; } | sort -u)
+# Everything git would consider committing (tracked + untracked-not-ignored).
+# Honors .gitignore by design: local.properties, build trees and keystores
+# are legitimately ignored personal artifacts; anything committable is scanned.
+files=$(git ls-files --cached --others --exclude-standard 2>/dev/null)
 
 # email-shaped strings minus placeholder domains (checked separately:
 # POSIX ERE has no lookahead)
@@ -58,7 +60,7 @@ if [ -f "$LOCAL_PATTERNS" ]; then
 fi
 
 if [ "$fail" -ne 0 ]; then
-  echo "FAIL: move values to ~/.memo/config.yaml or env, then re-run."
+  echo "FAIL: move values to ~/.remembrancer/config.yaml or env, then re-run."
   exit 1
 fi
 echo "PII check clean."
