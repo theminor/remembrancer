@@ -29,6 +29,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.remembrancer.mobile.BuildConfig
@@ -86,16 +87,40 @@ fun SettingsTab() {
             })
 
         Spacer(Modifier.height(24.dp))
-        OutlinedButton(onClick = {
-            // Pixels aggressively suspend background mics; exemption is the
-            // difference between a 2-hour meeting captured and a silent file.
-            val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                Uri.parse("package:${ctx.packageName}"))
-            runCatching { ctx.startActivity(i) }.onFailure {
-                ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:${ctx.packageName}")))
+        // live status, not a dead button: Pixel sleep policy is THE thing
+        // that silently kills long screen-off recordings
+        var checkTick by remember { mutableStateOf(0) }
+        val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE)
+            as android.os.PowerManager
+        val ignoring = remember(checkTick) {
+            pm.isIgnoringBatteryOptimizations(ctx.packageName)
+        }
+        Text("Battery exemption: " + if (ignoring) "ACTIVE" else "NOT active",
+            color = if (ignoring) Color(0xFF1B7F3B) else Color(0xFFB00020),
+            style = MaterialTheme.typography.titleSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(top = 6.dp)) {
+            if (!ignoring) {
+                Button(onClick = {
+                    val pkg = Uri.parse("package:${ctx.packageName}")
+                    // dialog -> full exemption list -> app details -> tell the
+                    // user the manual path; one of these always exists
+                    val steps = listOf(
+                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg),
+                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg),
+                    )
+                    for (i in steps) {
+                        try { ctx.startActivity(i); return@Button } catch (e: Exception) {}
+                    }
+                    android.widget.Toast.makeText(
+                        ctx, "Open system settings: Apps > Remembrancer > " +
+                            "Battery > Unrestricted",
+                        android.widget.Toast.LENGTH_LONG).show()
+                }) { Text("Exempt now") }
             }
-        }) { Text("Exempt from battery optimization") }
+            OutlinedButton(onClick = { checkTick++ }) { Text("Re-check") }
+        }
 
         Spacer(Modifier.height(32.dp))
         Text("Remembrancer ${BuildConfig.VERSION_NAME}",

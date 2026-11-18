@@ -70,6 +70,7 @@ fun RecordTab(nav: NavHostController) {
     val appSettings by settings.flow.collectAsState(initial = null)
     var client by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf(listOf<SessionRecord>()) }
+    var sentToday by remember { mutableStateOf(listOf<SessionRecord>()) }
 
     LaunchedEffect(snap.state, snap.sid) {
         pending = SessionsStore.load()
@@ -77,6 +78,11 @@ fun RecordTab(nav: NavHostController) {
                       it.state == SessionRecord.FAILED ||
                       it.state == SessionRecord.QUEUED }
             .sortedByDescending { it.startedAtMs }
+        val cutoff = System.currentTimeMillis() - 24 * 3600_000L
+        sentToday = SessionsStore.load()
+            .filter { it.state == SessionRecord.UPLOADED &&
+                      (it.uploadedAtMs ?: 0) > cutoff }
+            .sortedByDescending { it.uploadedAtMs }
     }
 
     val micLauncher = rememberLauncherForActivityResult(
@@ -143,6 +149,23 @@ fun RecordTab(nav: NavHostController) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.typography.bodySmall.color,
                 modifier = Modifier.padding(top = 8.dp))
+        }
+
+        if (sentToday.isNotEmpty()) {
+            Spacer(Modifier.height(20.dp))
+            Text("Sent in the last 24 hours", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            sentToday.forEach { s ->
+                Card(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                    Column(Modifier.padding(10.dp)) {
+                        Text(s.client.ifBlank { s.id },
+                             style = MaterialTheme.typography.titleSmall)
+                        Text("uploaded - follow it in the Jobs tab",
+                             color = Color(0xFF1B7F3B),
+                             style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
         }
 
         if (pending.isNotEmpty()) {
