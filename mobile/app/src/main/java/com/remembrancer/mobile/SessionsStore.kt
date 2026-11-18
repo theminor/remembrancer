@@ -29,6 +29,7 @@ data class SessionRecord(
     val jobId: String? = null,
     val lastError: String? = null,
     val uploadedAtMs: Long? = null,
+    val uploadPct: Int? = null,                   // live upload progress
 ) {
     fun activeSec(): Double = segments.filter { it.kept }
         .sumOf { it.durationSec }

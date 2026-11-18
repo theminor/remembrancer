@@ -17,6 +17,7 @@ data class AppSettings(
     val autoSend: Boolean,
     val autoSendDelaySec: Int,
     val keepDays: Int,
+    val wifiOnly: Boolean,
     val clientHistory: List<String>,
 )
 
@@ -29,6 +30,7 @@ class SettingsStore(private val ctx: Context) {
             autoSend = p[KEY_AUTO_SEND] ?: true,
             autoSendDelaySec = (p[KEY_GRACE] ?: 30).coerceIn(0, 90),
             keepDays = p[KEY_KEEP_DAYS] ?: 7,
+            wifiOnly = p[KEY_WIFI_ONLY] ?: true,
             clientHistory = p[KEY_HISTORY].orEmpty()
                 .split('\n').map { it.trim() }.filter { it.isNotEmpty() },
         )
@@ -40,6 +42,7 @@ class SettingsStore(private val ctx: Context) {
     suspend fun setAutoSend(v: Boolean) = ds.edit { it[KEY_AUTO_SEND] = v }
     suspend fun setGrace(sec: Int) = ds.edit { it[KEY_GRACE] = sec.coerceIn(0, 90) }
     suspend fun setKeepDays(d: Int) = ds.edit { it[KEY_KEEP_DAYS] = d.coerceIn(0, 60) }
+    suspend fun setWifiOnly(v: Boolean) = ds.edit { it[KEY_WIFI_ONLY] = v }
 
     suspend fun rememberClient(name: String) {
         val clean = name.trim()
@@ -58,6 +61,7 @@ class SettingsStore(private val ctx: Context) {
         private val KEY_AUTO_SEND = booleanPreferencesKey("auto_send")
         private val KEY_GRACE = intPreferencesKey("grace_s")
         private val KEY_KEEP_DAYS = intPreferencesKey("keep_days")
+        private val KEY_WIFI_ONLY = booleanPreferencesKey("wifi_only")
         private val KEY_HISTORY = stringPreferencesKey("client_history")
     }
 }

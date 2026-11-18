@@ -66,6 +66,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters)
 
         val manifest = buildJsonObject {
             put("recorded_at", session.startedAtMs / 1000.0)
+            put("audio_sec", round1(session.activeSec()))
             put("client", session.client)
             if (session.client.isNotBlank()) put("hotwords", session.client)
             putJsonArray("markers") { newMarkers.forEach { add(round1(it)) } }
@@ -73,15 +74,26 @@ class UploadWorker(ctx: Context, params: WorkerParameters)
             put("grace_s", 0)
         }.toString()
 
+        // throttle progress writes: whole percents, max ~2/s
+        var lastPct = -1
+        var lastAt = 0L
         return try {
-            val jobId = ApiClient(server).upload(files, manifest)
+            val jobId = ApiClient(server).upload(files, manifest) { pct ->
+                val now = SystemClock.elapsedRealtime()
+                if (pct != lastPct && now - lastAt > 400) {
+                    lastPct = pct; lastAt = now
+                    SessionsStore.update(sid) { it.copy(uploadPct = pct) }
+                }
+            }
             SessionsStore.update(sid) {
                 it.copy(state = SessionRecord.UPLOADED, jobId = jobId,
-                        uploadedAtMs = System.currentTimeMillis(), lastError = null)
+                        uploadedAtMs = System.currentTimeMillis(),
+                        lastError = null, uploadPct = null)
             }
             notify(sid, "Uploaded", "server transcribing - watch the Jobs tab", false)
             Result.success()
         } catch (e: Exception) {
+            SessionsStore.update(sid) { it.copy(uploadPct = null) }
             if (runAttemptCount >= 5) {
                 fail(sid, e.message ?: "upload failed")
                 Result.success()   // stop hammering; user retries from the app
@@ -116,15 +128,24 @@ class UploadWorker(ctx: Context, params: WorkerParameters)
     companion object {
         const val KEY_SID = "sid"
         const val KEY_SERVER = "server"
+        const val KEY_FORCE = "force"
 
-        fun enqueue(ctx: Context, sid: String, delaySec: Int, serverUrl: String) {
-            val req = OneTimeWorkRequestBuilder<UploadWorker>()
-                .setInputData(workDataOf(KEY_SID to sid, KEY_SERVER to serverUrl))
+        /** wifiOnly holds uploads for an unmetered network; force (manual
+         *  "Send now") always overrides it - the tap IS the intent. */
+        fun enqueue(ctx: Context, sid: String, delaySec: Int, serverUrl: String,
+                    wifiOnly: Boolean = false, force: Boolean = false) {
+            val b = OneTimeWorkRequestBuilder<UploadWorker>()
+                .setInputData(workDataOf(KEY_SID to sid, KEY_SERVER to serverUrl,
+                                         KEY_FORCE to force))
                 .setInitialDelay(delaySec.toLong(), TimeUnit.SECONDS)
                 .setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS)
-                .build()
+            if (wifiOnly && !force) {
+                b.setConstraints(androidx.work.Constraints.Builder()
+                    .setRequiredNetworkType(
+                        androidx.work.NetworkType.UNMETERED).build())
+            }
             WorkManager.getInstance(ctx)
-                .enqueueUniqueWork("upload-$sid", ExistingWorkPolicy.REPLACE, req)
+                .enqueueUniqueWork("upload-$sid", ExistingWorkPolicy.REPLACE, b.build())
         }
     }
 }

@@ -54,9 +54,55 @@ STAGES = [
 
 # What GET/POST /api/settings may read/write. Deliberately narrow: the config
 # file also holds SMTP + API-key material that must never cross this endpoint.
-SETTINGS_WHITELIST = {
-    "delivery": ["email_to"],
+# key path -> (validator type, extra bound); booleans and strings are exact,
+# ints carry (min, max), "emails" is a list of address strings.
+SETTINGS_SPEC = {
+    "delivery.email_to":            "emails",
+    "delivery.sender_name":         "str",
+    "watch.delete_after_process":   "bool",
+    "watch.hotwords":               "str",
+    "asr.diarize":                  "bool",
+    "paths.audio_retention_days":   (int, 0, 365),
 }
+
+
+def _settings_view(cfg2: dict) -> dict:
+    out: dict = {}
+    for dotted in SETTINGS_SPEC:
+        sec, key = dotted.split(".")
+        out.setdefault(sec, {})[key] = (cfg2.get(sec) or {}).get(key)
+    return out
+
+
+def _coerce(val, rule):
+    """Validate + normalize one setting against its rule."""
+    import re as _re
+
+    if rule == "bool":
+        if not isinstance(val, bool):
+            raise HTTPException(422, "expected true/false")
+        return val
+    if rule == "str":
+        if not isinstance(val, str):
+            raise HTTPException(422, "expected a string")
+        return val.strip()
+    if rule == "emails":
+        if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+            raise HTTPException(422, "expected a list of addresses")
+        v = [x.strip() for x in val if x.strip()]
+        bad = [x for x in v
+               if not _re.fullmatch(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}", x)]
+        if bad:
+            raise HTTPException(422, f"invalid addresses: {bad}")
+        if not v:
+            raise HTTPException(422, "needs at least one address")
+        return v
+    lo, hi = rule  # (type=int, min, max)
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise HTTPException(422, "expected a whole number")
+    if not (lo <= val <= hi):
+        raise HTTPException(422, f"must be between {lo} and {hi}")
+    return val
 
 
 def _paths(cfg: dict):
@@ -114,6 +160,8 @@ def _job_status(jobs: Path, watch: Path, job_id: str) -> dict:
             if newest and time.time() - newest > 2 * 3600:
                 info["status"] = "stale"
                 info["note"] = "interrupted run from the past; not processing"
+            else:
+                info["progress"] = _stage_progress(info, jd, watch, job_id)
     else:
         # look for a failure recorded against this job's audio path
         w = Watcher(load_config())
@@ -130,6 +178,59 @@ def _job_status(jobs: Path, watch: Path, job_id: str) -> dict:
                        for path in Watcher(load_config()).ledger):
                     info["status"] = "sent"
     return info
+
+
+def _stage_progress(info: dict, jd: Path, watch: Path, job_id: str) -> dict:
+    """Elapsed seconds for the in-flight stage, plus an ESTIMATED percentage
+    for the longest one (transcribing). The ASR service reports no partial
+    progress, but audio length (client sends audio_sec in the manifest,
+    stored on the sidecar; ffprobe as fallback) against the rig's observed
+    ~10x realtime throughput makes an honest approximation - and it is
+    labeled pct_approx so the UI says so too."""
+    stage_order = [s for _, s in STAGES]
+    cur = info["status"]
+    if cur not in stage_order:
+        return {}
+    prog: dict = {"stage": cur}
+    i = stage_order.index(cur)
+    prev_t = next((info["stages"][stage_order[j]] for j in range(i - 1, -1, -1)
+                   if stage_order[j] in info["stages"]), None)
+    try:
+        t0 = (datetime.fromisoformat(prev_t) if prev_t
+              else datetime.fromtimestamp(jd.stat().st_ctime))
+        prog["elapsed_s"] = int((datetime.now() - t0).total_seconds())
+    except Exception:
+        return prog
+    if cur == "transcribing":
+        audio_sec = None
+        side = watch / f"{job_id}.m4a.meta.json"
+        if side.is_file():
+            try:
+                audio_sec = (float(json.loads(side.read_text())
+                                   .get("audio_sec") or 0) or None)
+            except Exception:
+                audio_sec = None
+        if audio_sec is None:
+            cand = next(iter(watch.glob(f"{job_id}.*")), None)
+            if cand and cand.suffix in (".m4a", ".mp3", ".wav", ".aac", ".3gp"):
+                try:
+                    out = subprocess.run(
+                        ["ffprobe", "-v", "error", "-show_entries",
+                         "format=duration", "-of", "csv=p=0", str(cand)],
+                        capture_output=True, text=True, timeout=10)
+                    audio_sec = float(out.stdout.strip()) or None
+                except Exception:
+                    audio_sec = None
+        if audio_sec and prog.get("elapsed_s") is not None:
+            try:
+                speed = float((load_config().get("asr") or {})
+                              .get("est_speed") or 10.0)
+            except Exception:
+                speed = 10.0
+            denom = max(audio_sec / max(speed, 0.5), 1.0)
+            prog["pct_approx"] = max(1, min(95, int(prog["elapsed_s"]
+                                                    / denom * 100)))
+    return prog
 
 
 def create_app(cfg: dict | None = None) -> FastAPI:
@@ -204,19 +305,14 @@ def create_app(cfg: dict | None = None) -> FastAPI:
     def get_settings():
         """Whitelisted, secret-free view of server settings (the phone app
         edits these; everything else stays config-file only)."""
-        cfg2 = load_config()
-        out = {}
-        for section, keys in SETTINGS_WHITELIST.items():
-            sec = cfg2.get(section) or {}
-            out[section] = {k: sec.get(k) for k in keys}
-        return out
+        return _settings_view(load_config())
 
     @app.post("/api/settings")
     async def put_settings(body: dict):
-        """Patch whitelisted settings onto config.yaml. Validated, backed up,
-        atomic. The watcher cron and this server re-read config per run, so
-        changes are live without any restart."""
-        import re as _re
+        """Patch whitelisted settings onto config.yaml: flat dotted keys
+        ({"delivery.email_to": [...], "asr.diarize": false}). Validated,
+        backed up, atomic. The watcher cron and this server re-read config
+        per run, so changes are live without any restart."""
         import yaml
 
         cfg_path = Path(os.path.expanduser(
@@ -228,32 +324,17 @@ def create_app(cfg: dict | None = None) -> FastAPI:
         except Exception as e:
             raise HTTPException(500, f"config unreadable: {e}")
 
-        for section, keys in SETTINGS_WHITELIST.items():
-            patch = body.get(section) or {}
-            for k, v in patch.items():
-                if k not in keys:
-                    raise HTTPException(422, f"setting {section}.{k} is not editable")
-                if section == "delivery" and k == "email_to":
-                    if not isinstance(v, list) or not all(
-                            isinstance(x, str) for x in v):
-                        raise HTTPException(422, "email_to must be a list of strings")
-                    v = [x.strip() for x in v if x.strip()]
-                    bad = [x for x in v
-                           if not _re.fullmatch(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}", x)]
-                    if bad:
-                        raise HTTPException(422, f"invalid addresses: {bad}")
-                    if not v:
-                        raise HTTPException(422, "email_to needs at least one address")
-                    cfg2.setdefault("delivery", {})["email_to"] = v
+        for dotted, val in body.items():
+            rule = SETTINGS_SPEC.get(dotted)
+            if rule is None:
+                raise HTTPException(422, f"setting {dotted} is not editable")
+            sec, key = dotted.split(".")
+            cfg2.setdefault(sec, {})[key] = _coerce(val, rule)
         shutil.copy2(cfg_path, cfg_path.with_suffix(".yaml.bak"))
         tmp = cfg_path.with_suffix(".yaml.tmp")
         tmp.write_text(yaml.safe_dump(cfg2, sort_keys=False))
         tmp.replace(cfg_path)
-        out = {}
-        for section, keys in SETTINGS_WHITELIST.items():
-            sec = cfg2.get(section) or {}
-            out[section] = {k: sec.get(k) for k in keys}
-        return out
+        return _settings_view(cfg2)
 
     @app.get("/api/jobs")
     def list_jobs(limit: int = 25):

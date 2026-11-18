@@ -31,7 +31,8 @@ files=$(git ls-files --cached --others --exclude-standard 2>/dev/null)
 # POSIX ERE has no lookahead)
 out=$(echo "$files" | grep -v -e check_pii -e gradlew | xargs -r grep -IHnoE \
   "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}" 2>/dev/null \
-  | grep -vE "@(example\.com|test\.|email\.com)" || true)
+  | grep -vE "@(example\.com|test\.|email\.com)" \
+  | grep -v "this@" || true)   # Kotlin label syntax: this@foo.bar is not an email
 if [ -n "$out" ]; then echo "PII HIT (email address):"; echo "$out" | head -20; fail=1; fi
 
 for p in "$P2" "$P3" "$P4" "$P5"; do

@@ -188,7 +188,8 @@ class RecordService : Service() {
             val st = settings.first()
             if (st.autoSend) {
                 SessionsStore.update(s) { it.copy(state = SessionRecord.QUEUED) }
-                UploadWorker.enqueue(applicationContext, s, st.autoSendDelaySec, st.serverUrl)
+                UploadWorker.enqueue(applicationContext, s, st.autoSendDelaySec,
+                    st.serverUrl, wifiOnly = st.wifiOnly)
                 if (st.autoSendDelaySec > 0) showGraceNotif(s, st.autoSendDelaySec)
                 else showPlain(s, "Sending now", "uploading to the server")
                 RecordStateFlow.set(RecSnapshot(
@@ -227,7 +228,8 @@ class RecordService : Service() {
         scope.launch {
             val st = settings.first()
             SessionsStore.update(s) { it.copy(state = SessionRecord.QUEUED) }
-            UploadWorker.enqueue(applicationContext, s, 0, st.serverUrl)
+            UploadWorker.enqueue(applicationContext, s, 0, st.serverUrl,
+                wifiOnly = st.wifiOnly, force = true)
             RecordStateFlow.set(RecordStateFlow.snapshot.value.copy(graceUntilMs = 0))
             showPlain(s, "Sending now", "uploading to the server")
         }

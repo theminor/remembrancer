@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,7 +70,17 @@ fun JobsTab() {
             err = "server unreachable: ${e.message}"
         }
     }
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(Unit) {
+        // auto-refresh while anything is in flight; quiet otherwise
+        while (true) {
+            load()
+            val active = jobs.any {
+                it.status in setOf("queued", "transcribing", "cleaning",
+                                   "extracting", "drafting", "delivering")
+            }
+            kotlinx.coroutines.delay(if (active) 4000 else 20000)
+        }
+    }
 
     LazyColumn(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         item {
@@ -92,6 +103,25 @@ fun JobsTab() {
                             style = MaterialTheme.typography.labelLarge)
                     }
                     Text(stageSummary(j), style = MaterialTheme.typography.bodySmall)
+                    j.progress?.let { p ->
+                        if (p.stage.isNotBlank() &&
+                            j.status in setOf("transcribing", "cleaning",
+                                              "extracting", "drafting",
+                                              "delivering")) {
+                            val el = p.elapsed_s
+                            val elTxt = if (el >= 60) "${el / 60}m${"%02d".format(el % 60)}s"
+                                        else "${el}s"
+                            Text("in progress: ${p.stage} - " +
+                                    (if (p.pct_approx > 0) "~${p.pct_approx}% "
+                                     else "") + "(elapsed $elTxt)",
+                                color = Color(0xFFB26A00),
+                                style = MaterialTheme.typography.bodySmall)
+                            if (p.pct_approx > 0)
+                                LinearProgressIndicator(
+                                    progress = { p.pct_approx / 100f },
+                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                        }
+                    }
                     j.error?.let { Text(it, color = Color(0xFFB00020),
                                         style = MaterialTheme.typography.bodySmall) }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -160,10 +161,14 @@ fun RecordTab(nav: NavHostController) {
             var nowT by remember(snap.graceUntilMs, lastSid) {
                 mutableStateOf(System.currentTimeMillis())
             }
+            // ticks through the grace countdown AND the upload itself
             LaunchedEffect(snap.graceUntilMs, lastSid) {
-                while (System.currentTimeMillis() < snap.graceUntilMs) {
+                while (true) {
                     nowT = System.currentTimeMillis()
-                    kotlinx.coroutines.delay(250)
+                    val cur = SessionsStore.get(lastSid) ?: break
+                    val graceDone = nowT >= snap.graceUntilMs
+                    if (graceDone && cur.state != SessionRecord.QUEUED) break
+                    kotlinx.coroutines.delay(400)
                 }
                 nowT = System.currentTimeMillis()
             }
@@ -192,8 +197,21 @@ fun RecordTab(nav: NavHostController) {
                                             nav.navigate("review")
                                         }) { Text("Review") }
                                     }
-                                } else Text("Sending now...",
-                                           style = MaterialTheme.typography.titleMedium)
+                                } else {
+                                    val pct = last.uploadPct
+                                    Text(when {
+                                        pct != null && pct in 1..99 ->
+                                            "Uploading... ${pct}%"
+                                        nowT > snap.graceUntilMs + 12_000 ->
+                                            "Queued - waiting for Wi-Fi?"
+                                        else -> "Sending now..."
+                                    }, style = MaterialTheme.typography.titleMedium)
+                                    if (pct != null && pct in 1..99)
+                                        LinearProgressIndicator(
+                                            progress = { pct / 100f },
+                                            modifier = Modifier.fillMaxWidth()
+                                                .padding(top = 8.dp))
+                                }
                             }
                             SessionRecord.AWAITING -> {
                                 Text("Saved - not sent",

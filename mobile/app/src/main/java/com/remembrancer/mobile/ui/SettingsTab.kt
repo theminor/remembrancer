@@ -79,6 +79,20 @@ fun SettingsTab() {
         }
 
         Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Upload on Wi-Fi only")
+                Text("Holds uploads for an unmetered network; " +
+                     "\"Send now\" always overrides.",
+                     style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(checked = cfg.wifiOnly,
+                onCheckedChange = { v -> scope.launch { settings.setWifiOnly(v) } })
+        }
+
+        Spacer(Modifier.height(16.dp))
         Text("Keep audio on phone: ${cfg.keepDays} days after sending  (0 = delete right away)")
         Slider(value = keep, onValueChange = { keep = it },
             valueRange = 0f..30f, steps = 29,
@@ -87,49 +101,101 @@ fun SettingsTab() {
             })
 
         Spacer(Modifier.height(24.dp))
-        Text("Delivery (stored on server)", style = MaterialTheme.typography.titleMedium)
-        var recip by remember(cfg.serverUrl) { mutableStateOf<String?>(null) }
-        var recipErr by remember { mutableStateOf<String?>(null) }
+        Text("Server settings", style = MaterialTheme.typography.titleMedium)
+        Text("stored on the server, edited from here",
+             style = MaterialTheme.typography.bodySmall)
+        var srv by remember(cfg.serverUrl) { mutableStateOf<String?>(null) }
+        var recip by remember { mutableStateOf("") }
+        var sender by remember { mutableStateOf("") }
+        var delAudio by remember { mutableStateOf(false) }
+        var doDiarize by remember { mutableStateOf(true) }
+        var hotw by remember { mutableStateOf("") }
+        var retDays by remember { mutableStateOf(30f) }
+        var srvErr by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(cfg.serverUrl) {
             try {
-                recip = com.remembrancer.mobile.net.ApiClient(cfg.serverUrl)
-                    .getDelivery().joinToString(", ")
-                recipErr = null
+                val ss = com.remembrancer.mobile.net.ApiClient(cfg.serverUrl)
+                    .getServerSettings()
+                recip = ss.delivery.email_to.joinToString(", ")
+                sender = ss.delivery.sender_name ?: "John's AI"
+                delAudio = ss.watch.delete_after_process ?: true
+                doDiarize = ss.asr.diarize ?: true
+                hotw = ss.watch.hotwords ?: ""
+                retDays = (ss.paths.audio_retention_days ?: 30).toFloat()
+                srv = "loaded"
+                srvErr = null
             } catch (e: Exception) {
-                recipErr = "could not load: ${e.message}"
+                srvErr = "could not load: ${e.message}"
+                srv = "error"
             }
         }
-        when {
-            recip == null && recipErr == null -> Text("loading...",
+        when (srv) {
+            null -> Text("loading...", style = MaterialTheme.typography.bodySmall)
+            "error" -> Text(srvErr ?: "server unreachable",
+                color = Color(0xFFB00020),
                 style = MaterialTheme.typography.bodySmall)
-            else -> {
-                OutlinedTextField(
-                    value = recip ?: "",
-                    onValueChange = { recip = it },
+            else -> Column {
+                OutlinedTextField(recip, { recip = it },
                     label = { Text("Memo recipients (comma-separated)") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                recipErr?.let { Text(it, color = Color(0xFFB00020),
-                                     style = MaterialTheme.typography.bodySmall) }
+                    modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(sender, { sender = it }, singleLine = true,
+                    label = { Text("Sender name on memos") },
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(top = 8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    Text("Delete audio on server after memo",
+                         modifier = Modifier.weight(1f))
+                    Switch(checked = delAudio, onCheckedChange = { delAudio = it })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Speaker labels (diarization)")
+                        Text("off = faster; transcript without names",
+                             style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = doDiarize, onCheckedChange = { doDiarize = it })
+                }
+                OutlinedTextField(hotw, { hotw = it },
+                    label = { Text("Global hotwords (comma-separated)") },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                Text("Server keeps raw audio: ${retDays.roundToInt()} days",
+                     modifier = Modifier.padding(top = 8.dp))
+                Slider(value = retDays, onValueChange = { retDays = it },
+                    valueRange = 0f..180f, steps = 35)
+                srvErr?.let { Text(it, color = Color(0xFFB00020),
+                                   style = MaterialTheme.typography.bodySmall) }
                 Button(onClick = {
-                    val list = (recip ?: "").split(',', '\n')
+                    val list = recip.split(',', '\n')
                         .map { it.trim() }.filter { it.isNotEmpty() }
                     scope.launch {
                         try {
-                            com.remembrancer.mobile.net.ApiClient(cfg.serverUrl)
-                                .setDelivery(list)
-                            recip = list.joinToString(", ")
-                            recipErr = null
+                            com.remembrancer.mobile.net
+                                .ApiClient(cfg.serverUrl)
+                                .saveServerSettings(mapOf(
+                                    "delivery.email_to" to list,
+                                    "delivery.sender_name" to sender.trim(),
+                                    "watch.delete_after_process" to delAudio,
+                                    "asr.diarize" to doDiarize,
+                                    "watch.hotwords" to hotw.trim(),
+                                    "paths.audio_retention_days" to
+                                        retDays.roundToInt(),
+                                ))
+                            srvErr = null
                             android.widget.Toast.makeText(
                                 ctx, "Saved on server",
                                 android.widget.Toast.LENGTH_SHORT).show()
                         } catch (e: Exception) {
-                            recipErr = e.message
+                            srvErr = e.message
                         }
                     }
-                }, modifier = Modifier.padding(top = 6.dp)) { Text("Save recipients") }
-                Text("Who receives the finished memo. Applies to app uploads " +
-                     "and Resilio drops immediately.",
+                }, modifier = Modifier.padding(top = 10.dp)) {
+                    Text("Save server settings")
+                }
+                Text("Applies to app uploads and Resilio drops immediately.",
                      style = MaterialTheme.typography.bodySmall)
             }
         }
