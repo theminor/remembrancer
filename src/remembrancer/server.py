@@ -101,6 +101,13 @@ def _job_status(jobs: Path, watch: Path, job_id: str) -> dict:
             info["status"] = "transcribed"
         else:
             info["status"] = "transcribing"
+        # interrupted long ago? intermediate + cold job dir = stale, NOT in flight
+        if info["status"] not in ("sent", "failed"):
+            newest = max((f.stat().st_mtime for f in jd.rglob("*")
+                          if f.is_file()), default=0.0)
+            if newest and time.time() - newest > 2 * 3600:
+                info["status"] = "stale"
+                info["note"] = "interrupted run from the past; not processing"
     else:
         # look for a failure recorded against this job's audio path
         w = Watcher(load_config())
@@ -198,8 +205,15 @@ def create_app(cfg: dict | None = None) -> FastAPI:
                     ids[jd.name] = jd.stat().st_mtime
         if watch.is_dir():
             for sc in watch.glob("*.meta.json"):
-                stem = sc.name[: -len(".meta.json")]
-                ids.setdefault(stem, sc.stat().st_mtime)
+                # authoritative id is the sidecar's job_id (the file stem may
+                # still carry the .m4a extension)
+                try:
+                    sid = json.loads(sc.read_text()).get("job_id")
+                except Exception:
+                    sid = None
+                if not sid:
+                    sid = Path(sc.name[: -len(".meta.json")]).stem
+                ids.setdefault(sid, sc.stat().st_mtime)
         out = []
         for job_id in sorted(ids, key=ids.get, reverse=True)[:limit]:
             out.append(_job_status(jobs, watch, job_id))
