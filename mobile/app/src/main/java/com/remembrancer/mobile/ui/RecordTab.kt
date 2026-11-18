@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.navigation.NavHostController
+import com.remembrancer.mobile.MainActivity
 import com.remembrancer.mobile.SessionRecord
 import com.remembrancer.mobile.SessionsStore
 import com.remembrancer.mobile.SettingsStore
@@ -72,7 +73,7 @@ fun RecordTab(nav: NavHostController) {
     var pending by remember { mutableStateOf(listOf<SessionRecord>()) }
     var sentToday by remember { mutableStateOf(listOf<SessionRecord>()) }
 
-    LaunchedEffect(snap.state, snap.sid) {
+    LaunchedEffect(snap.state, snap.sid, snap.lastSid, snap.graceUntilMs) {
         pending = SessionsStore.load()
             .filter { it.state == SessionRecord.AWAITING ||
                       it.state == SessionRecord.FAILED ||
@@ -123,32 +124,110 @@ fun RecordTab(nav: NavHostController) {
                 Text("Record", style = MaterialTheme.typography.headlineSmall)
             }
         } else {
-            LiveTimer(snap.state)
-            Spacer(Modifier.height(12.dp))
+            // small row first: Stop is the other big decision but not the
+            // frequent one; Marker stays handy. Big button = Pause/Resume,
+            // the most-used control during a meeting (John's design call).
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(onClick = {
-                    sendService(ctx, if (snap.state == "recording")
-                        RecordService.ACTION_PAUSE else RecordService.ACTION_RESUME)
-                }, modifier = Modifier.weight(1f)) {
-                    Text(if (snap.state == "recording") "Pause" else "Resume")
+                OutlinedButton(onClick = { sendService(ctx, RecordService.ACTION_STOP) },
+                    modifier = Modifier.weight(1f)) {
+                    Text("Stop")
                 }
-                OutlinedButton(onClick = {
-                    sendService(ctx, RecordService.ACTION_MARKER)
-                }, modifier = Modifier.weight(1f)) {
+                OutlinedButton(onClick = { sendService(ctx, RecordService.ACTION_MARKER) },
+                    modifier = Modifier.weight(1f)) {
                     Text("Marker")
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            Button(onClick = { sendService(ctx, RecordService.ACTION_STOP) },
-                modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                Text("Stop", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(12.dp))
+            LiveTimer(snap.state)
+            Spacer(Modifier.height(12.dp))
+            Button(onClick = {
+                sendService(ctx, if (snap.state == "recording")
+                    RecordService.ACTION_PAUSE else RecordService.ACTION_RESUME)
+            }, modifier = Modifier.fillMaxWidth().height(72.dp)) {
+                Text(if (snap.state == "recording") "Pause" else "Resume",
+                     style = MaterialTheme.typography.headlineSmall)
             }
             if (snap.state == "paused") Text(
-                "paused - resume to continue, stop to finish",
+                "paused - resume to continue recording",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.typography.bodySmall.color,
                 modifier = Modifier.padding(top = 8.dp))
+        }
+
+        // grace window right on the main screen, not just a notification
+        if (snap.state == "idle" && snap.lastSid != null) {
+            val lastSid = snap.lastSid!!
+            var nowT by remember(snap.graceUntilMs, lastSid) {
+                mutableStateOf(System.currentTimeMillis())
+            }
+            LaunchedEffect(snap.graceUntilMs, lastSid) {
+                while (System.currentTimeMillis() < snap.graceUntilMs) {
+                    nowT = System.currentTimeMillis()
+                    kotlinx.coroutines.delay(250)
+                }
+                nowT = System.currentTimeMillis()
+            }
+            val last = remember(nowT, snap.graceUntilMs, snap.lastSid) {
+                SessionsStore.get(lastSid)
+            }
+            if (last != null && last.state != SessionRecord.UPLOADED) {
+                val remaining = ((snap.graceUntilMs - nowT + 999) / 1000).toInt()
+                Card(modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
+                    border = androidx.compose.foundation.BorderStroke(
+                        2.dp, MaterialTheme.colorScheme.primary)) {
+                    Column(Modifier.padding(14.dp)) {
+                        when (last.state) {
+                            SessionRecord.QUEUED -> {
+                                if (remaining > 0) {
+                                    Text("Sending in ${remaining}s",
+                                         style = MaterialTheme.typography.titleMedium)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.padding(top = 8.dp)) {
+                                        OutlinedButton(onClick = {
+                                            sendService(ctx, RecordService.ACTION_CANCEL_AUTO,
+                                                lastSid)
+                                        }) { Text("Cancel auto-send") }
+                                        Button(onClick = {
+                                            MainActivity.reviewedSid.value = lastSid
+                                            nav.navigate("review")
+                                        }) { Text("Review") }
+                                    }
+                                } else Text("Sending now...",
+                                           style = MaterialTheme.typography.titleMedium)
+                            }
+                            SessionRecord.AWAITING -> {
+                                Text("Saved - not sent",
+                                     style = MaterialTheme.typography.titleMedium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(top = 8.dp)) {
+                                    Button(onClick = {
+                                        sendService(ctx, RecordService.ACTION_SEND_NOW, lastSid)
+                                    }) { Text("Send now") }
+                                    OutlinedButton(onClick = {
+                                        MainActivity.reviewedSid.value = lastSid
+                                        nav.navigate("review")
+                                    }) { Text("Review") }
+                                }
+                            }
+                            SessionRecord.FAILED -> {
+                                Text("Upload failed: ${last.lastError}",
+                                     color = Color(0xFFB00020),
+                                     style = MaterialTheme.typography.titleSmall)
+                                Button(onClick = {
+                                    sendService(ctx, RecordService.ACTION_SEND_NOW, lastSid)
+                                }, modifier = Modifier.padding(top = 8.dp)) {
+                                    Text("Retry now")
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (last?.state == SessionRecord.UPLOADED) {
+                Text("Uploaded - follow it in the Jobs tab",
+                     color = Color(0xFF1B7F3B),
+                     style = MaterialTheme.typography.bodyMedium,
+                     modifier = Modifier.padding(top = 16.dp))
+            }
         }
 
         if (sentToday.isNotEmpty()) {

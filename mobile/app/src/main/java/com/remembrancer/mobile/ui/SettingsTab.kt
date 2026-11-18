@@ -87,6 +87,54 @@ fun SettingsTab() {
             })
 
         Spacer(Modifier.height(24.dp))
+        Text("Delivery (stored on server)", style = MaterialTheme.typography.titleMedium)
+        var recip by remember(cfg.serverUrl) { mutableStateOf<String?>(null) }
+        var recipErr by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(cfg.serverUrl) {
+            try {
+                recip = com.remembrancer.mobile.net.ApiClient(cfg.serverUrl)
+                    .getDelivery().joinToString(", ")
+                recipErr = null
+            } catch (e: Exception) {
+                recipErr = "could not load: ${e.message}"
+            }
+        }
+        when {
+            recip == null && recipErr == null -> Text("loading...",
+                style = MaterialTheme.typography.bodySmall)
+            else -> {
+                OutlinedTextField(
+                    value = recip ?: "",
+                    onValueChange = { recip = it },
+                    label = { Text("Memo recipients (comma-separated)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                recipErr?.let { Text(it, color = Color(0xFFB00020),
+                                     style = MaterialTheme.typography.bodySmall) }
+                Button(onClick = {
+                    val list = (recip ?: "").split(',', '\n')
+                        .map { it.trim() }.filter { it.isNotEmpty() }
+                    scope.launch {
+                        try {
+                            com.remembrancer.mobile.net.ApiClient(cfg.serverUrl)
+                                .setDelivery(list)
+                            recip = list.joinToString(", ")
+                            recipErr = null
+                            android.widget.Toast.makeText(
+                                ctx, "Saved on server",
+                                android.widget.Toast.LENGTH_SHORT).show()
+                        } catch (e: Exception) {
+                            recipErr = e.message
+                        }
+                    }
+                }, modifier = Modifier.padding(top = 6.dp)) { Text("Save recipients") }
+                Text("Who receives the finished memo. Applies to app uploads " +
+                     "and Resilio drops immediately.",
+                     style = MaterialTheme.typography.bodySmall)
+            }
+        }
+
+        Spacer(Modifier.height(24.dp))
         // live status, not a dead button: Pixel sleep policy is THE thing
         // that silently kills long screen-off recordings
         var checkTick by remember { mutableStateOf(0) }

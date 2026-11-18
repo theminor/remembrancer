@@ -4,13 +4,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -80,6 +87,41 @@ class ApiClient(val server: String) {
     }
 
     fun docxUrl(jobId: String): String = "$server/api/jobs/$jobId/docx"
+
+    /** Server-side delivery recipients (who gets the finished memo). */
+    suspend fun getDelivery(): List<String> = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url("$server/api/settings").build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("settings ${resp.code}")
+            val root = json.parseToJsonElement(resp.body?.string() ?: "{}")
+                as? JsonObject
+            val arr = (root?.get("delivery") as? JsonObject)?.get("email_to")
+                as? JsonArray
+            arr?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
+        }
+    }
+
+    suspend fun setDelivery(addresses: List<String>) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            putJsonObject("delivery") {
+                putJsonArray("email_to") { addresses.forEach { add(it) } }
+            }
+        }.toString()
+        val req = Request.Builder().url("$server/api/settings")
+            .post(payload.toRequestBody("application/json".toMediaType())).build()
+        http.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val detail = try {
+                    ((json.parseToJsonElement(text) as? JsonObject)
+                        ?.get("detail"))?.toString()?.trim('"')
+                } catch (e: Exception) {
+                    null
+                }
+                throw IOException(detail ?: "settings update failed (${resp.code})")
+            }
+        }
+    }
 
     private fun String.jsonField(key: String): String? = try {
         val obj = json.parseToJsonElement(this) as? JsonObject

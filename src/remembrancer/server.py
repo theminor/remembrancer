@@ -52,6 +52,12 @@ STAGES = [
     ("4_result.txt", "delivering"),
 ]
 
+# What GET/POST /api/settings may read/write. Deliberately narrow: the config
+# file also holds SMTP + API-key material that must never cross this endpoint.
+SETTINGS_WHITELIST = {
+    "delivery": ["email_to"],
+}
+
 
 def _paths(cfg: dict):
     watch = Path(os.path.expanduser(
@@ -193,6 +199,61 @@ def create_app(cfg: dict | None = None) -> FastAPI:
         os.utime(audio, (time.time(), time.time()))
         shutil.rmtree(tmp, ignore_errors=True)
         return {"job_id": job_id}
+
+    @app.get("/api/settings")
+    def get_settings():
+        """Whitelisted, secret-free view of server settings (the phone app
+        edits these; everything else stays config-file only)."""
+        cfg2 = load_config()
+        out = {}
+        for section, keys in SETTINGS_WHITELIST.items():
+            sec = cfg2.get(section) or {}
+            out[section] = {k: sec.get(k) for k in keys}
+        return out
+
+    @app.post("/api/settings")
+    async def put_settings(body: dict):
+        """Patch whitelisted settings onto config.yaml. Validated, backed up,
+        atomic. The watcher cron and this server re-read config per run, so
+        changes are live without any restart."""
+        import re as _re
+        import yaml
+
+        cfg_path = Path(os.path.expanduser(
+            os.environ.get("REMEMBRANCER_CONFIG") or "~/.remembrancer/config.yaml"))
+        if not cfg_path.is_file():
+            raise HTTPException(500, f"config file not found: {cfg_path}")
+        try:
+            cfg2 = yaml.safe_load(cfg_path.read_text()) or {}
+        except Exception as e:
+            raise HTTPException(500, f"config unreadable: {e}")
+
+        for section, keys in SETTINGS_WHITELIST.items():
+            patch = body.get(section) or {}
+            for k, v in patch.items():
+                if k not in keys:
+                    raise HTTPException(422, f"setting {section}.{k} is not editable")
+                if section == "delivery" and k == "email_to":
+                    if not isinstance(v, list) or not all(
+                            isinstance(x, str) for x in v):
+                        raise HTTPException(422, "email_to must be a list of strings")
+                    v = [x.strip() for x in v if x.strip()]
+                    bad = [x for x in v
+                           if not _re.fullmatch(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}", x)]
+                    if bad:
+                        raise HTTPException(422, f"invalid addresses: {bad}")
+                    if not v:
+                        raise HTTPException(422, "email_to needs at least one address")
+                    cfg2.setdefault("delivery", {})["email_to"] = v
+        shutil.copy2(cfg_path, cfg_path.with_suffix(".yaml.bak"))
+        tmp = cfg_path.with_suffix(".yaml.tmp")
+        tmp.write_text(yaml.safe_dump(cfg2, sort_keys=False))
+        tmp.replace(cfg_path)
+        out = {}
+        for section, keys in SETTINGS_WHITELIST.items():
+            sec = cfg2.get(section) or {}
+            out[section] = {k: sec.get(k) for k in keys}
+        return out
 
     @app.get("/api/jobs")
     def list_jobs(limit: int = 25):

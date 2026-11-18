@@ -41,6 +41,10 @@ data class RecSnapshot(
     val accumulatedMs: Long = 0,
     /** elapsedRealtime() when the open segment started */
     val segStartElapsed: Long = 0,
+    /** session that just finished stopping (drives the grace-window card) */
+    val lastSid: String? = null,
+    /** epoch ms until which an auto-send countdown runs (0 = none) */
+    val graceUntilMs: Long = 0,
 ) {
     fun activeMs(nowElapsed: Long): Long =
         accumulatedMs + if (state == RECORDING) (nowElapsed - segStartElapsed) else 0L
@@ -187,9 +191,14 @@ class RecordService : Service() {
                 UploadWorker.enqueue(applicationContext, s, st.autoSendDelaySec, st.serverUrl)
                 if (st.autoSendDelaySec > 0) showGraceNotif(s, st.autoSendDelaySec)
                 else showPlain(s, "Sending now", "uploading to the server")
+                RecordStateFlow.set(RecSnapshot(
+                    lastSid = s,
+                    graceUntilMs = System.currentTimeMillis() +
+                        st.autoSendDelaySec * 1000L))
             } else {
                 SessionsStore.update(s) { it.copy(state = SessionRecord.AWAITING) }
                 showAwaitingNotif(s)
+                RecordStateFlow.set(RecSnapshot(lastSid = s))
             }
         }
     }
@@ -210,6 +219,7 @@ class RecordService : Service() {
         val s = sidX ?: return
         WorkManager.getInstance(applicationContext).cancelUniqueWork("upload-$s")
         SessionsStore.update(s) { it.copy(state = SessionRecord.AWAITING) }
+        RecordStateFlow.set(RecordStateFlow.snapshot.value.copy(graceUntilMs = 0))
         showAwaitingNotif(s)
     }
 
@@ -218,6 +228,7 @@ class RecordService : Service() {
             val st = settings.first()
             SessionsStore.update(s) { it.copy(state = SessionRecord.QUEUED) }
             UploadWorker.enqueue(applicationContext, s, 0, st.serverUrl)
+            RecordStateFlow.set(RecordStateFlow.snapshot.value.copy(graceUntilMs = 0))
             showPlain(s, "Sending now", "uploading to the server")
         }
     }
