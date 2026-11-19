@@ -88,6 +88,22 @@ data class ServerSettings(
 }
 
 @Serializable
+data class Check(val ok: Boolean = false, val code: Int = 0,
+                 val error: String? = null)
+
+@Serializable
+data class ServerStatus(
+    val asr: Check = Check(),
+    val llm: Check = Check(),
+    val watch: WatchAlive = WatchAlive(),
+    val disk_free_gb: Double? = null,
+) {
+    @Serializable
+    data class WatchAlive(val active: Boolean = false,
+                          val folder_exists: Boolean = false)
+}
+
+@Serializable
 data class JobList(val jobs: List<JobInfo> = emptyList())
 
 class ApiClient(val server: String) {
@@ -185,6 +201,27 @@ class ApiClient(val server: String) {
                 json.decodeFromString(ServerSettings.serializer(), text)
             }
         }
+
+    suspend fun getStatus(): ServerStatus = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url("$server/api/status").build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("status ${resp.code}")
+            json.decodeFromString(ServerStatus.serializer(),
+                resp.body?.string() ?: "{}")
+        }
+    }
+
+    suspend fun testEmail() = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url("$server/api/test-email")
+            .post("{}".toRequestBody("application/json".toMediaType())).build()
+        http.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful)
+                throw IOException(text.take(200).ifBlank {
+                    "test email failed (${resp.code})"
+                })
+        }
+    }
 
     private fun String.jsonField(key: String): String? = try {
         val obj = json.parseToJsonElement(this) as? JsonObject

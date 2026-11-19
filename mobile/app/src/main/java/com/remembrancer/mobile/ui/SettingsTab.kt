@@ -3,6 +3,7 @@ package com.remembrancer.mobile.ui
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -138,6 +140,33 @@ fun SettingsTab() {
                 OutlinedTextField(recip, { recip = it },
                     label = { Text("Memo recipients (comma-separated)") },
                     modifier = Modifier.fillMaxWidth())
+                // known addresses: tap to add/remove (recipient on/off = one tap
+                // once the address has been saved once)
+                val addrHist = cfg.addrHistory
+                if (addrHist.isNotEmpty()) {
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState())
+                        .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        addrHist.forEach { a ->
+                            val on = recip.split(',').map { it.trim() }
+                                .any { it.equals(a, ignoreCase = true) }
+                            AssistChip(
+                                onClick = {
+                                    val cur = recip.split(',', '\n')
+                                        .map { it.trim() }.filter { it.isNotEmpty() }
+                                        .toMutableList()
+                                    if (on) cur.removeAll { it.equals(a, true) }
+                                    else cur.add(a)
+                                    recip = cur.joinToString(", ")
+                                },
+                                label = { Text(a.substringBefore('@')) },
+                                leadingIcon = {
+                                    Text(if (on) "✓" else "+")
+                                },
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(sender, { sender = it }, singleLine = true,
                     label = { Text("Sender name on memos") },
                     modifier = Modifier.fillMaxWidth()
@@ -185,6 +214,7 @@ fun SettingsTab() {
                                         retDays.roundToInt(),
                                 ))
                             srvErr = null
+                            settings.rememberAddresses(list)
                             android.widget.Toast.makeText(
                                 ctx, "Saved on server",
                                 android.widget.Toast.LENGTH_SHORT).show()
@@ -197,6 +227,72 @@ fun SettingsTab() {
                 }
                 Text("Applies to app uploads and Resilio drops immediately.",
                      style = MaterialTheme.typography.bodySmall)
+
+                // --- test + health -------------------------------------
+                var testing by remember { mutableStateOf(false) }
+                var testMsg by remember { mutableStateOf<String?>(null) }
+                var health by remember {
+                    mutableStateOf<com.remembrancer.mobile.net.ServerStatus?>(null)
+                }
+                var healthErr by remember { mutableStateOf<String?>(null) }
+                suspend fun loadHealth() {
+                    try {
+                        health = com.remembrancer.mobile.net
+                            .ApiClient(cfg.serverUrl).getStatus()
+                        healthErr = null
+                    } catch (e: Exception) {
+                        health = null
+                        healthErr = e.message
+                    }
+                }
+                LaunchedEffect(cfg.serverUrl) { loadHealth() }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(top = 16.dp)) {
+                    OutlinedButton(enabled = !testing, onClick = {
+                        testing = true
+                        scope.launch {
+                            try {
+                                com.remembrancer.mobile.net
+                                    .ApiClient(cfg.serverUrl).testEmail()
+                                testMsg = "Test email sent - check your inbox"
+                            } catch (e: Exception) {
+                                testMsg = "Failed: ${e.message}"
+                            }
+                            testing = false
+                        }
+                    }) { Text(if (testing) "Sending..." else "Send test email") }
+                    OutlinedButton(onClick = { scope.launch { loadHealth() } }) {
+                        Text("Refresh status")
+                    }
+                }
+                testMsg?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall,
+                         color = if (it.startsWith("Test")) Color(0xFF1B7F3B)
+                                 else Color(0xFFB00020))
+                }
+                Text("Server health",
+                     style = MaterialTheme.typography.titleSmall,
+                     modifier = Modifier.padding(top = 14.dp))
+                healthErr?.let {
+                    Text("unreachable: $it", color = Color(0xFFB00020),
+                         style = MaterialTheme.typography.bodySmall)
+                }
+                health?.let { h ->
+                    @Composable
+                    fun line(name: String, ok: Boolean, extra: String = "") =
+                        Text("$name: " + if (ok) "OK" else "DOWN" +
+                                if (extra.isNotBlank() && !ok) " ($extra)" else "",
+                            color = if (ok) Color(0xFF1B7F3B) else Color(0xFFB00020),
+                            style = MaterialTheme.typography.bodySmall)
+                    line("Transcriber (ASR)", h.asr.ok, h.asr.error ?: "")
+                    line("Language model (LLM)", h.llm.ok, h.llm.error ?: "")
+                    line("Watcher", h.watch.active && h.watch.folder_exists,
+                         if (!h.watch.folder_exists) "folder missing" else "")
+                    h.disk_free_gb?.let {
+                        Text("Server disk free: $it GB",
+                             style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
         }
 

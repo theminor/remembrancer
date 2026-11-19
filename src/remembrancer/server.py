@@ -336,6 +336,65 @@ def create_app(cfg: dict | None = None) -> FastAPI:
         tmp.replace(cfg_path)
         return _settings_view(cfg2)
 
+    @app.post("/api/test-email")
+    def test_email():
+        """Send a plain-text notice to the current recipients - proves SMTP,
+        credentials, and the address list without waiting for a memo."""
+        from .mailer import send_notice
+        cfg2 = load_config()
+        try:
+            res = send_notice(cfg2, "Remembrancer: test email",
+                              "If you can read this, memo delivery works end "
+                              "to end (SMTP + recipient list).\n- Remembrancer")
+            return {"ok": True, "detail": str(res)[:200]}
+        except Exception as e:
+            raise HTTPException(502, f"test email failed: {e}")
+
+    @app.get("/api/status")
+    def status():
+        """Read-only infrastructure snapshot for the phone. Checks the same
+        endpoints the pipeline actually uses; nothing here mutates."""
+        import urllib.request
+
+        cfg2 = load_config()
+        out: dict = {}
+
+        def probe(url: str, headers: dict | None = None) -> dict:
+            try:
+                req = urllib.request.Request(url, headers=headers or {})
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return {"ok": 200 <= r.status < 400, "code": r.status}
+            except Exception as e:
+                return {"ok": False, "error": str(e)[:120]}
+
+        asr_base = str((cfg2.get("asr") or {}).get("base_url") or "")
+        # health lives at the service root; base_url carries a /v1 suffix
+        asr_root = asr_base.rstrip("/").removesuffix("/v1")
+        out["asr"] = probe(asr_root + "/health") if asr_root \
+            else {"ok": False, "error": "not configured"}
+        prov = ((cfg2.get("providers") or {}).get("default") or {})
+        llm_base = str(prov.get("base_url") or "")
+        if llm_base:
+            hdr = {}
+            key = str(prov.get("api_key") or "")
+            if key:
+                hdr["Authorization"] = f"Bearer {key}"
+            out["llm"] = probe(llm_base.rstrip("/") + "/models", hdr)
+        else:
+            out["llm"] = {"ok": False, "error": "not configured"}
+        watch = cfg2.get("watch") or {}
+        wf = Path(os.path.expanduser(str(watch.get("folder") or "~")))
+        out["watch"] = {"active": bool(watch.get("active", True)),
+                        "folder_exists": wf.is_dir()}
+        workdir = Path(os.path.expanduser(
+            str((cfg2.get("paths") or {}).get("workdir") or "~")))
+        try:
+            free = shutil.disk_usage(str(workdir)).free
+            out["disk_free_gb"] = round(free / 1e9, 1)
+        except OSError:
+            out["disk_free_gb"] = None
+        return out
+
     @app.get("/api/jobs")
     def list_jobs(limit: int = 25):
         cfg2 = load_config()
