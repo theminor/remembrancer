@@ -21,17 +21,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +51,8 @@ import com.remembrancer.mobile.SessionsStore
 import com.remembrancer.mobile.SettingsStore
 import com.remembrancer.mobile.record.RecordService
 import com.remembrancer.mobile.record.RecordStateFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -56,23 +62,31 @@ private fun fmtClock(ms: Long): String {
     return String.format(Locale.US, "%d:%02d", t / 60, t % 60)
 }
 
+private fun fmtSec(s: Double): String =
+    String.format(Locale.US, "%d:%02d", s.toLong() / 60, s.toLong() % 60)
+
 fun sendService(ctx: Context, action: String, sid: String? = null,
-                client: String? = null) {
+                client: String? = null, force: Boolean = false) {
     val i = Intent(ctx, RecordService::class.java).setAction(action)
     if (sid != null) i.putExtra(RecordService.EXTRA_SID, sid)
     if (client != null) i.putExtra(RecordService.EXTRA_CLIENT, client)
+    if (force) i.putExtra(RecordService.EXTRA_FORCE, true)
     ContextCompat.startForegroundService(ctx, i)
 }
 
 @Composable
 fun RecordTab(nav: NavHostController) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val snap by RecordStateFlow.snapshot.collectAsState()
     val settings = remember { SettingsStore(ctx) }
     val appSettings by settings.flow.collectAsState(initial = null)
-    var client by remember { mutableStateOf("") }
+    // saveable: the client name survives screen-off, tab switches, and even
+    // process recreation (John: it kept vanishing with plain remember)
+    var client by rememberSaveable { mutableStateOf("") }
     var pending by remember { mutableStateOf(listOf<SessionRecord>()) }
     var sentToday by remember { mutableStateOf(listOf<SessionRecord>()) }
+    var editorRec by remember { mutableStateOf<SessionRecord?>(null) }
 
     LaunchedEffect(snap.state, snap.sid, snap.lastSid, snap.graceUntilMs) {
         pending = SessionsStore.load()
@@ -87,9 +101,25 @@ fun RecordTab(nav: NavHostController) {
             .sortedByDescending { it.uploadedAtMs }
     }
 
+    // live mirror of the in-progress session: segments close on pause and
+    // markers arrive on the fly, so poll while a recording is open
+    LaunchedEffect(snap.sid, snap.state) {
+        val id = snap.sid
+        if (id == null) { editorRec = null; return@LaunchedEffect }
+        while (true) {
+            editorRec = SessionsStore.get(id) ?: break
+            kotlinx.coroutines.delay(700)
+        }
+    }
+
+    fun begin(c: String) {
+        sendService(ctx, RecordService.ACTION_START, client = c.trim())
+        scope.launch { settings.rememberClient(c.trim()) }  // feeds the chips
+    }
+
     val micLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) sendService(ctx, RecordService.ACTION_START, client = client.trim())
+        if (granted) begin(client)
     }
 
     Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
@@ -119,15 +149,14 @@ fun RecordTab(nav: NavHostController) {
             Button(onClick = {
                 val ok = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
                         PackageManager.PERMISSION_GRANTED
-                if (ok) sendService(ctx, RecordService.ACTION_START, client = client.trim())
+                if (ok) begin(client)
                 else micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }, modifier = Modifier.fillMaxWidth().height(72.dp)) {
-                Text("Record", style = MaterialTheme.typography.headlineSmall)
+            }, modifier = Modifier.fillMaxWidth().height(144.dp)) {
+                Text("Record", style = MaterialTheme.typography.headlineMedium)
             }
         } else {
-            // small row first: Stop is the other big decision but not the
-            // frequent one; Marker stays handy. Big button = Pause/Resume,
-            // the most-used control during a meeting (John's design call).
+            // small row: Stop is decisive but rare; big button is the
+            // meeting's most-used control (Pause/Resume), John's design call
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(onClick = { sendService(ctx, RecordService.ACTION_STOP) },
@@ -145,14 +174,71 @@ fun RecordTab(nav: NavHostController) {
             Button(onClick = {
                 sendService(ctx, if (snap.state == "recording")
                     RecordService.ACTION_PAUSE else RecordService.ACTION_RESUME)
-            }, modifier = Modifier.fillMaxWidth().height(72.dp)) {
+            }, modifier = Modifier.fillMaxWidth().height(144.dp)) {
                 Text(if (snap.state == "recording") "Pause" else "Resume",
-                     style = MaterialTheme.typography.headlineSmall)
+                     style = MaterialTheme.typography.headlineMedium)
             }
             if (snap.state == "paused") Text(
-                "paused - resume to continue recording",
+                "paused - Resume continues recording; prune segments below",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 8.dp))
+
+            // live segment + marker editor (visible while paused AND while
+            // recording: closed segments are always prunable; deletions take
+            // effect when the recording is sent)
+            editorRec?.let { er ->
+                Card(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("Segments so far: ${er.segments.size} " +
+                             "(${fmtSec(er.activeSec())})",
+                             style = MaterialTheme.typography.titleSmall)
+                        if (er.segments.isEmpty())
+                            Text("first segment still open...",
+                                 style = MaterialTheme.typography.bodySmall)
+                        er.segments.forEach { seg ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(seg.name.removePrefix("seg")
+                                        .removeSuffix(".m4a") +
+                                     " - " + fmtSec(seg.durationSec),
+                                     style = MaterialTheme.typography.bodyMedium,
+                                     modifier = Modifier.weight(1f))
+                                if (!seg.kept) Text("deleted",
+                                    color = Color(0xFFB00020),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(end = 6.dp))
+                                Checkbox(checked = seg.kept, onCheckedChange = { on ->
+                                    SessionsStore.update(er.id) { s ->
+                                        s.copy(segments = s.segments.map {
+                                            if (it.name == seg.name)
+                                                it.copy(kept = on) else it
+                                        })
+                                    }
+                                })
+                            }
+                        }
+                        if (er.markers.isNotEmpty()) {
+                            Text("Markers",
+                                 style = MaterialTheme.typography.titleSmall,
+                                 modifier = Modifier.padding(top = 6.dp))
+                            er.markers.forEachIndexed { idx, m ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("#" + fmtSec(m),
+                                         style = MaterialTheme.typography.bodyMedium,
+                                         modifier = Modifier.weight(1f))
+                                    TextButton(onClick = {
+                                        SessionsStore.update(er.id) { s ->
+                                            s.copy(markers = s.markers
+                                                .filterIndexed { j, _ -> j != idx })
+                                        }
+                                    }) { Text("remove", color = Color(0xFFB00020)) }
+                                }
+                            }
+                        }
+                        Text("Unchecked segments are dropped when this is sent.",
+                             style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
         }
 
         // grace window right on the main screen, not just a notification
@@ -181,21 +267,29 @@ fun RecordTab(nav: NavHostController) {
                     border = androidx.compose.foundation.BorderStroke(
                         2.dp, MaterialTheme.colorScheme.primary)) {
                     Column(Modifier.padding(14.dp)) {
+                        Text(last.client.ifBlank { last.id },
+                             style = MaterialTheme.typography.titleMedium)
                         when (last.state) {
                             SessionRecord.QUEUED -> {
                                 if (remaining > 0) {
-                                    Text("Sending in ${remaining}s",
-                                         style = MaterialTheme.typography.titleMedium)
+                                    Text("Sending in ${remaining}s - " +
+                                         "Cancel holds it until you send",
+                                         style = MaterialTheme.typography.bodyMedium)
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         modifier = Modifier.padding(top = 8.dp)) {
                                         OutlinedButton(onClick = {
-                                            sendService(ctx, RecordService.ACTION_CANCEL_AUTO,
-                                                lastSid)
-                                        }) { Text("Cancel auto-send") }
+                                            sendService(ctx,
+                                                RecordService.ACTION_CANCEL_AUTO, lastSid)
+                                        }) { Text("Cancel") }
                                         Button(onClick = {
                                             MainActivity.reviewedSid.value = lastSid
                                             nav.navigate("review")
                                         }) { Text("Review") }
+                                        OutlinedButton(onClick = {
+                                            sendService(ctx,
+                                                RecordService.ACTION_RESUME_SESSION,
+                                                lastSid)
+                                        }) { Text("Resume") }
                                     }
                                 } else {
                                     val pct = last.uploadPct
@@ -214,27 +308,45 @@ fun RecordTab(nav: NavHostController) {
                                 }
                             }
                             SessionRecord.AWAITING -> {
-                                Text("Saved - not sent",
-                                     style = MaterialTheme.typography.titleMedium)
+                                Text("Saved - held, not sent",
+                                     style = MaterialTheme.typography.bodyMedium)
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.padding(top = 8.dp)) {
                                     Button(onClick = {
-                                        sendService(ctx, RecordService.ACTION_SEND_NOW, lastSid)
-                                    }) { Text("Send now") }
+                                        sendService(ctx, RecordService.ACTION_SEND_NOW,
+                                            lastSid)
+                                    }) { Text("Send") }
+                                    if (appSettings?.wifiOnly == true) {
+                                        OutlinedButton(onClick = {
+                                            sendService(ctx,
+                                                RecordService.ACTION_SEND_NOW, lastSid,
+                                                force = true)
+                                        }) { Text("Send any net") }
+                                    }
                                     OutlinedButton(onClick = {
                                         MainActivity.reviewedSid.value = lastSid
                                         nav.navigate("review")
                                     }) { Text("Review") }
+                                    OutlinedButton(onClick = {
+                                        sendService(ctx,
+                                            RecordService.ACTION_RESUME_SESSION, lastSid)
+                                    }) { Text("Resume") }
                                 }
                             }
                             SessionRecord.FAILED -> {
                                 Text("Upload failed: ${last.lastError}",
                                      color = Color(0xFFB00020),
-                                     style = MaterialTheme.typography.titleSmall)
-                                Button(onClick = {
-                                    sendService(ctx, RecordService.ACTION_SEND_NOW, lastSid)
-                                }, modifier = Modifier.padding(top = 8.dp)) {
-                                    Text("Retry now")
+                                     style = MaterialTheme.typography.bodySmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(top = 8.dp)) {
+                                    Button(onClick = {
+                                        sendService(ctx, RecordService.ACTION_SEND_NOW,
+                                            lastSid)
+                                    }) { Text("Retry") }
+                                    OutlinedButton(onClick = {
+                                        sendService(ctx,
+                                            RecordService.ACTION_RESUME_SESSION, lastSid)
+                                    }) { Text("Resume") }
                                 }
                             }
                         }
@@ -272,7 +384,7 @@ fun RecordTab(nav: NavHostController) {
             pending.forEach { s ->
                 Card(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                     .clickable {
-                        com.remembrancer.mobile.MainActivity.reviewedSid.value = s.id
+                        MainActivity.reviewedSid.value = s.id
                         nav.navigate("review")
                     }) {
                     Column(Modifier.padding(12.dp)) {
@@ -284,13 +396,44 @@ fun RecordTab(nav: NavHostController) {
                             fmtClock((s.activeSec() * 1000).toLong()),
                             style = MaterialTheme.typography.bodySmall)
                         when (s.state) {
-                            SessionRecord.QUEUED -> Text("queued for sending...",
+                            SessionRecord.QUEUED -> Text(
+                                if (appSettings?.wifiOnly == true)
+                                    "queued for upload (Wi-Fi only is ON)"
+                                else "queued for sending...",
                                 color = Color(0xFFB26A00))
                             SessionRecord.FAILED -> Text("failed: ${s.lastError}",
                                 color = Color(0xFFB00020),
                                 style = MaterialTheme.typography.bodySmall)
-                            SessionRecord.AWAITING -> Text("waiting for you to send",
+                            SessionRecord.AWAITING -> Text("held - waiting for you to send",
                                 style = MaterialTheme.typography.bodySmall)
+                        }
+                        // direct actions so review is never the only door
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 4.dp)) {
+                            if (s.state == SessionRecord.QUEUED) {
+                                OutlinedButton(onClick = {
+                                    sendService(ctx, RecordService.ACTION_CANCEL_AUTO,
+                                        s.id)
+                                }) { Text("Hold") }
+                            }
+                            if (s.state != SessionRecord.QUEUED) {
+                                Button(onClick = {
+                                    sendService(ctx, RecordService.ACTION_SEND_NOW, s.id)
+                                }) { Text("Send") }
+                                if (appSettings?.wifiOnly == true) {
+                                    OutlinedButton(onClick = {
+                                        sendService(ctx, RecordService.ACTION_SEND_NOW,
+                                            s.id, force = true)
+                                    }) { Text("Send any net") }
+                                }
+                            }
+                            OutlinedButton(onClick = {
+                                sendService(ctx, RecordService.ACTION_RESUME_SESSION, s.id)
+                            }) { Text("Resume") }
+                            OutlinedButton(onClick = {
+                                MainActivity.reviewedSid.value = s.id
+                                nav.navigate("review")
+                            }) { Text("Review") }
                         }
                     }
                 }

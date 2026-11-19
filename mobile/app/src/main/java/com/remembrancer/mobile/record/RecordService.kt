@@ -87,8 +87,11 @@ class RecordService : Service() {
             ACTION_RESUME -> if (recorder == null && sid != null) startSegment()
             ACTION_MARKER -> addMarker()
             ACTION_STOP -> stopRecording()
+            ACTION_RESUME_SESSION -> intent.getStringExtra(EXTRA_SID)?.let { resumeSession(it) }
             ACTION_CANCEL_AUTO -> scope.launch { cancelAuto(intent.getStringExtra(EXTRA_SID)) }
-            ACTION_SEND_NOW -> intent.getStringExtra(EXTRA_SID)?.let { sendNow(it) }
+            ACTION_SEND_NOW -> intent.getStringExtra(EXTRA_SID)?.let {
+                sendNow(it, intent.getBooleanExtra(EXTRA_FORCE, false))
+            }
         }
         return START_NOT_STICKY  // never resurrect mid-mic; orphans close on app open
     }
@@ -224,15 +227,42 @@ class RecordService : Service() {
         showAwaitingNotif(s)
     }
 
-    private fun sendNow(s: String) {
+    private fun sendNow(s: String, force: Boolean) {
         scope.launch {
             val st = settings.first()
             SessionsStore.update(s) { it.copy(state = SessionRecord.QUEUED) }
             UploadWorker.enqueue(applicationContext, s, 0, st.serverUrl,
-                wifiOnly = st.wifiOnly, force = true)
+                wifiOnly = st.wifiOnly, force = force)
             RecordStateFlow.set(RecordStateFlow.snapshot.value.copy(graceUntilMs = 0))
-            showPlain(s, "Sending now", "uploading to the server")
+            showPlain(s, if (force) "Sending now (any network)" else "Sending now",
+                "uploading to the server")
         }
+    }
+
+    /** Re-open a stopped-but-not-yet-uploaded session and keep recording.
+     *  Cancels any queued/grace upload first; appending starts a fresh
+     *  segment whose timeline continues the accumulated one. */
+    private fun resumeSession(s: String) {
+        if (sid != null) return  // already recording (something else)
+        val rec = SessionsStore.get(s) ?: return
+        if (rec.state == SessionRecord.UPLOADED) {
+            showPlain(s, "Cannot resume", "recording already uploaded")
+            return
+        }
+        if (rec.state == SessionRecord.RECORDING) return
+        WorkManager.getInstance(applicationContext).cancelUniqueWork("upload-$s")
+        (getSystemService(Context.NOTIFICATION_SERVICE)
+            as android.app.NotificationManager).cancel(s.hashCode())
+        sid = s
+        segIdx = rec.segments.size
+        accumulatedMs = (rec.segments.sumOf { it.durationSec } * 1000).toLong()
+        SessionsStore.update(s) {
+            it.copy(state = SessionRecord.RECORDING, lastError = null,
+                    uploadPct = null)
+        }
+        startSegment()
+        ServiceCompat.startForeground(this, NOTIF_ID, buildNotif(),
+            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
     }
 
     // ---- notifications ------------------------------------------------------
@@ -338,8 +368,10 @@ class RecordService : Service() {
         const val ACTION_STOP = "com.remembrancer.mobile.STOP"
         const val ACTION_CANCEL_AUTO = "com.remembrancer.mobile.CANCEL_AUTO"
         const val ACTION_SEND_NOW = "com.remembrancer.mobile.SEND_NOW"
+        const val ACTION_RESUME_SESSION = "com.remembrancer.mobile.RESUME_SESSION"
         const val EXTRA_SID = "sid"
         const val EXTRA_CLIENT = "client"
+        const val EXTRA_FORCE = "force"
         private const val NOTIF_ID = 1001
 
         fun newSid(): String = "rec-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)

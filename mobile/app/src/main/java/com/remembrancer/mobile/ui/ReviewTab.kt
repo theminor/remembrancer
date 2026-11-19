@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -131,17 +132,31 @@ fun ReviewTab(sid: String, nav: NavHostController) {
         }
 
         Spacer(Modifier.height(18.dp))
+        val wifi = remember { com.remembrancer.mobile.SettingsStore(ctx) }
+            .flow.collectAsState(initial = null).value?.wifiOnly ?: false
         when (r.state) {
             SessionRecord.AWAITING, SessionRecord.FAILED -> Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(onClick = {
                     sendService(ctx, RecordService.ACTION_SEND_NOW, sid)
                     nav.popBackStack()
-                }) { Text("Send now") }
+                }) { Text("Send") }
+                if (wifi) {
+                    OutlinedButton(onClick = {
+                        sendService(ctx, RecordService.ACTION_SEND_NOW, sid,
+                            force = true)
+                        nav.popBackStack()
+                    }) { Text("Any net") }
+                }
+                OutlinedButton(onClick = {
+                    sendService(ctx, RecordService.ACTION_RESUME_SESSION, sid)
+                    nav.popBackStack("record", inclusive = false)
+                }) { Text("Resume") }
                 OutlinedButton(onClick = { confirmDiscard = true }) { Text("Discard") }
             }
             SessionRecord.QUEUED -> Column {
-                Text("Queued for upload. You can still cancel while the window is open.")
+                Text("Queued for upload. Cancel holds it; Resume reopens " +
+                     "the recorder at the end of this session.")
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(top = 8.dp)) {
                     OutlinedButton(onClick = {
@@ -152,6 +167,10 @@ fun ReviewTab(sid: String, nav: NavHostController) {
                         sendService(ctx, RecordService.ACTION_SEND_NOW, sid)
                         nav.popBackStack()
                     }) { Text("Send now") }
+                    OutlinedButton(onClick = {
+                        sendService(ctx, RecordService.ACTION_RESUME_SESSION, sid)
+                        nav.popBackStack("record", inclusive = false)
+                    }) { Text("Resume") }
                 }
             }
             SessionRecord.UPLOADED -> Text(
