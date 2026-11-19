@@ -97,7 +97,7 @@ def _coerce(val, rule):
         if not v:
             raise HTTPException(422, "needs at least one address")
         return v
-    lo, hi = rule  # (type=int, min, max)
+    typ, lo, hi = rule  # (type=int, min, max)
     if isinstance(val, bool) or not isinstance(val, int):
         raise HTTPException(422, "expected a whole number")
     if not (lo <= val <= hi):
