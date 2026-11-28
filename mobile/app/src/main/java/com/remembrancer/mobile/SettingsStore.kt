@@ -41,7 +41,11 @@ class SettingsStore(private val ctx: Context) {
 
     suspend fun first(): AppSettings = flow.first()
 
-    suspend fun setServer(url: String) = ds.edit { it[KEY_SERVER] = url.trim() }
+    suspend fun setServer(url: String) = ds.edit {
+        // strip whitespace AND trailing slashes: "...:8401/" produced
+        // "//api/..." requests that 404'd before the server learned to cope
+        it[KEY_SERVER] = url.trim().trimEnd('/')
+    }
     suspend fun setAutoSend(v: Boolean) = ds.edit { it[KEY_AUTO_SEND] = v }
     suspend fun setGrace(sec: Int) = ds.edit { it[KEY_GRACE] = sec.coerceIn(0, 90) }
     suspend fun setKeepDays(d: Int) = ds.edit { it[KEY_KEEP_DAYS] = d.coerceIn(0, 60) }

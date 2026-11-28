@@ -236,6 +236,16 @@ def _stage_progress(info: dict, jd: Path, watch: Path, job_id: str) -> dict:
 def create_app(cfg: dict | None = None) -> FastAPI:
     app = FastAPI(title="remembrancer-server", version="0.1.0")
 
+    @app.middleware("http")
+    async def _normalize_double_slash(request, call_next):
+        # clients that save a base URL with a trailing slash produce
+        # "//api/..."; route those as single-slash instead of 404-ing
+        path = request.scope.get("path", "")
+        while path.startswith("//"):
+            request.scope["path"] = path[1:]
+            path = request.scope["path"]
+        return await call_next(request)
+
     @app.get("/health")
     def health():
         cfg2 = load_config()
