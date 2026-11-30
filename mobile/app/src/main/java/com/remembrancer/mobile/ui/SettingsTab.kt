@@ -108,6 +108,7 @@ fun SettingsTab() {
              style = MaterialTheme.typography.bodySmall)
         var srv by remember(cfg.serverUrl) { mutableStateOf<String?>(null) }
         var recip by remember { mutableStateOf("") }
+        var failRecip by remember { mutableStateOf("") }
         var sender by remember { mutableStateOf("") }
         var delAudio by remember { mutableStateOf(false) }
         var doDiarize by remember { mutableStateOf(true) }
@@ -124,6 +125,7 @@ fun SettingsTab() {
                 val ss = com.remembrancer.mobile.net.ApiClient(cfg.serverUrl)
                     .getServerSettings()
                 recip = ss.delivery.email_to.joinToString(", ")
+                failRecip = ss.delivery.failure_email_to.joinToString(", ")
                 sender = ss.delivery.sender_name ?: "John's AI"
                 delAudio = ss.watch.delete_after_process ?: true
                 doDiarize = ss.asr.diarize ?: true
@@ -184,6 +186,35 @@ fun SettingsTab() {
                     label = { Text("Sender name on memos") },
                     modifier = Modifier.fillMaxWidth()
                         .padding(top = 8.dp))
+                // failures are ops traffic: separate list (empty = same as
+                // memo recipients)
+                OutlinedTextField(failRecip, { failRecip = it },
+                    label = {
+                        Text("Failure-only recipients (empty = same as above)")
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                if (cfg.addrHistory.isNotEmpty()) {
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState())
+                        .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        cfg.addrHistory.forEach { a ->
+                            val on = failRecip.split(',').map { it.trim() }
+                                .any { it.equals(a, ignoreCase = true) }
+                            AssistChip(
+                                onClick = {
+                                    val cur = failRecip.split(',', '\n')
+                                        .map { it.trim() }.filter { it.isNotEmpty() }
+                                        .toMutableList()
+                                    if (on) cur.removeAll { it.equals(a, true) }
+                                    else cur.add(a)
+                                    failRecip = cur.joinToString(", ")
+                                },
+                                label = { Text("fail: " + a.substringBefore('@')) },
+                                leadingIcon = { Text(if (on) "✓" else "+") },
+                            )
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
@@ -265,6 +296,10 @@ fun SettingsTab() {
                                 .ApiClient(cfg.serverUrl)
                                 .saveServerSettings(buildMap {
                                     put("delivery.email_to", list)
+                                    put("delivery.failure_email_to",
+                                        failRecip.split(',', '\n')
+                                            .map { it.trim() }
+                                            .filter { it.isNotEmpty() })
                                     put("delivery.sender_name", sender.trim())
                                     put("watch.delete_after_process", delAudio)
                                     put("asr.diarize", doDiarize)

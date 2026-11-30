@@ -75,6 +75,7 @@ data class ServerSettings(
     @Serializable
     data class DeliveryS(
         val email_to: List<String> = emptyList(),
+        val failure_email_to: List<String> = emptyList(),
         val sender_name: String? = null,
     )
     @Serializable

@@ -58,6 +58,7 @@ STAGES = [
 # rejects blanks (model ids); "emails" is a list of address strings.
 SETTINGS_SPEC = {
     "delivery.email_to":          "emails",
+    "delivery.failure_email_to":  "emails_opt",
     "delivery.sender_name":       "str",
     "watch.delete_after_process": "bool",
     "watch.hotwords":             "str",
@@ -111,7 +112,7 @@ def _coerce(val, rule):
         if not isinstance(val, str) or not val.strip():
             raise HTTPException(422, "expected a non-empty string")
         return val.strip()
-    if rule == "emails":
+    if rule in ("emails", "emails_opt"):
         if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
             raise HTTPException(422, "expected a list of addresses")
         v = [x.strip() for x in val if x.strip()]
@@ -119,9 +120,9 @@ def _coerce(val, rule):
                if not _re.fullmatch(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}", x)]
         if bad:
             raise HTTPException(422, f"invalid addresses: {bad}")
-        if not v:
+        if not v and rule == "emails":
             raise HTTPException(422, "needs at least one address")
-        return v
+        return v   # emails_opt: empty list = fall back to email_to
     typ, lo, hi = rule  # (type=int, min, max)
     if isinstance(val, bool) or not isinstance(val, int):
         raise HTTPException(422, "expected a whole number")

@@ -77,7 +77,10 @@ def send_notice(cfg: dict, subject: str, body: str,
     port = int(smtp.get("port") or 587)
     user = str(smtp.get("user") or "")
     password = str(smtp.get("password") or "")
-    to = (to_override or ",".join(d.get("email_to") or [])).strip()
+    to = (to_override
+          or ",".join(x for x in ((cfg.get("delivery") or {})
+                                  .get("failure_email_to") or []) if x)
+          or ",".join((cfg.get("delivery") or {}).get("email_to") or [])).strip()
     if not to or not (host and user and password):
         raise RuntimeError("send_notice: recipients or delivery.smtp incomplete")
     msg = EmailMessage()
