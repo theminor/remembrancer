@@ -70,6 +70,7 @@ data class ServerSettings(
     val watch: WatchS = WatchS(),
     val asr: AsrS = AsrS(),
     val paths: PathsS = PathsS(),
+    val providers: ProvidersS = ProvidersS(),
 ) {
     @Serializable
     data class DeliveryS(
@@ -82,10 +83,22 @@ data class ServerSettings(
         val hotwords: String? = null,
     )
     @Serializable
-    data class AsrS(val diarize: Boolean? = null)
+    data class AsrS(val diarize: Boolean? = null, val model: String? = null)
     @Serializable
     data class PathsS(val audio_retention_days: Int? = null)
+    @Serializable
+    data class ProvidersS(val default: DefaultS = DefaultS())
+    @Serializable
+    data class DefaultS(val model: String? = null)
 }
+
+@Serializable
+data class ModelList(
+    val llm: List<String> = emptyList(),
+    val asr: List<String> = emptyList(),
+    val llm_error: String? = null,
+    val asr_error: String? = null,
+)
 
 @Serializable
 data class Check(val ok: Boolean = false, val code: Int = 0,
@@ -201,6 +214,15 @@ class ApiClient(val server: String) {
                 json.decodeFromString(ServerSettings.serializer(), text)
             }
         }
+
+    suspend fun getModels(): ModelList = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url("$server/api/models").build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("models ${resp.code}")
+            json.decodeFromString(ModelList.serializer(),
+                resp.body?.string() ?: "{}")
+        }
+    }
 
     suspend fun getStatus(): ServerStatus = withContext(Dispatchers.IO) {
         val req = Request.Builder().url("$server/api/status").build()

@@ -113,6 +113,11 @@ fun SettingsTab() {
         var doDiarize by remember { mutableStateOf(true) }
         var hotw by remember { mutableStateOf("") }
         var retDays by remember { mutableStateOf(30f) }
+        var llmModel by remember { mutableStateOf("") }
+        var asrModel by remember { mutableStateOf("default") }
+        var models by remember {
+            mutableStateOf<com.remembrancer.mobile.net.ModelList?>(null)
+        }
         var srvErr by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(cfg.serverUrl) {
             try {
@@ -124,11 +129,19 @@ fun SettingsTab() {
                 doDiarize = ss.asr.diarize ?: true
                 hotw = ss.watch.hotwords ?: ""
                 retDays = (ss.paths.audio_retention_days ?: 30).toFloat()
+                llmModel = ss.providers.default.model ?: ""
+                asrModel = ss.asr.model ?: "default"
                 srv = "loaded"
                 srvErr = null
             } catch (e: Exception) {
                 srvErr = "could not load: ${e.message}"
                 srv = "error"
+            }
+            try {
+                models = com.remembrancer.mobile.net.ApiClient(cfg.serverUrl)
+                    .getModels()
+            } catch (e: Exception) {
+                models = null   // pickers fall back to current values only
             }
         }
         when (srv) {
@@ -191,6 +204,52 @@ fun SettingsTab() {
                 OutlinedTextField(hotw, { hotw = it },
                     label = { Text("Global hotwords (comma-separated)") },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+
+                // --- model pickers (live lists from the services) --------
+                val asrChoices = (models?.asr ?: emptyList()) +
+                    listOf(asrModel).filter { it.isNotBlank() }
+                        .filter { it !in (models?.asr ?: emptyList()) }
+                if (asrChoices.isNotEmpty()) {
+                    Text("Transcription model (voice->text)",
+                         modifier = Modifier.padding(top = 10.dp))
+                    Text("large-v3 = best accuracy, slowest; turbo ~3x " +
+                         "faster; default = server's pinned model",
+                         style = MaterialTheme.typography.bodySmall)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState())
+                        .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        asrChoices.distinct().forEach { m ->
+                            AssistChip(onClick = { asrModel = m },
+                                label = { Text(m) },
+                                leadingIcon = {
+                                    if (asrModel == m) Text("✓")
+                                })
+                        }
+                    }
+                }
+                val llmChoices = (models?.llm ?: emptyList())
+                    .filter { !it.startsWith("modelperm") } +
+                    listOf(llmModel).filter { it.isNotBlank() }
+                        .filter { it !in (models?.llm ?: emptyList()) }
+                if (llmChoices.isNotEmpty()) {
+                    Text("Summarization model (memo brain)",
+                         modifier = Modifier.padding(top = 10.dp))
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState())
+                        .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        llmChoices.distinct().forEach { m ->
+                            AssistChip(onClick = { llmModel = m },
+                                label = { Text(m.removePrefix("Qwen").take(28)) },
+                                leadingIcon = {
+                                    if (llmModel == m) Text("✓")
+                                })
+                        }
+                    }
+                    models?.llm_error?.let {
+                        Text("llm list unavailable: $it",
+                             style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 Text("Server keeps raw audio: ${retDays.roundToInt()} days",
                      modifier = Modifier.padding(top = 8.dp))
                 Slider(value = retDays, onValueChange = { retDays = it },
@@ -204,15 +263,20 @@ fun SettingsTab() {
                         try {
                             com.remembrancer.mobile.net
                                 .ApiClient(cfg.serverUrl)
-                                .saveServerSettings(mapOf(
-                                    "delivery.email_to" to list,
-                                    "delivery.sender_name" to sender.trim(),
-                                    "watch.delete_after_process" to delAudio,
-                                    "asr.diarize" to doDiarize,
-                                    "watch.hotwords" to hotw.trim(),
-                                    "paths.audio_retention_days" to
-                                        retDays.roundToInt(),
-                                ))
+                                .saveServerSettings(buildMap {
+                                    put("delivery.email_to", list)
+                                    put("delivery.sender_name", sender.trim())
+                                    put("watch.delete_after_process", delAudio)
+                                    put("asr.diarize", doDiarize)
+                                    put("watch.hotwords", hotw.trim())
+                                    put("paths.audio_retention_days",
+                                        retDays.roundToInt())
+                                    if (asrModel.isNotBlank())
+                                        put("asr.model", asrModel.trim())
+                                    if (llmModel.isNotBlank())
+                                        put("providers.default.model",
+                                            llmModel.trim())
+                                })
                             srvErr = null
                             settings.rememberAddresses(list)
                             android.widget.Toast.makeText(

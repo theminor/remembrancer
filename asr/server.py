@@ -41,6 +41,7 @@ from __future__ import annotations
 import gc
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -57,6 +58,28 @@ if os.environ.get("ASR_DEVICE") is not None and "CUDA_VISIBLE_DEVICES" not in os
     os.environ["CUDA_VISIBLE_DEVICES"] = os.environ["ASR_DEVICE"]
 
 MODEL_ID = os.environ.get("WHISPER_MODEL", "Systran/faster-whisper-large-v3")
+# per-request model selection: alias -> CT2 repo. The alias arrives in the
+# OpenAI-style `model` form field; empty/default keeps WHISPER_MODEL's value.
+# A raw "org/repo" id also passes through (verified at load time).
+MODEL_ALIASES = {
+    "whisper-large-v3": "Systran/faster-whisper-large-v3",
+    "large-v3": "Systran/faster-whisper-large-v3",
+    "whisper-large-v3-turbo": "dropbox-dash/faster-whisper-large-v3-turbo",
+    "large-v3-turbo": "dropbox-dash/faster-whisper-large-v3-turbo",
+    "whisper-medium": "Systran/faster-whisper-medium",
+    "medium": "Systran/faster-whisper-medium",
+}
+
+
+def _resolve_model(req: str) -> str:
+    if not req or req in ("default", "whisper"):
+        return MODEL_ID
+    if req in MODEL_ALIASES:
+        return MODEL_ALIASES[req]
+    if re.fullmatch(r"[\w.-]+/[\w.-]+", req):   # explicit HF repo id
+        return req
+    raise HTTPException(400, f"unknown model '{req}'; "
+                             f"choose {sorted(set(MODEL_ALIASES))} or an org/repo id")
 COMPUTE_TYPE = os.environ.get("COMPUTE_TYPE", "int8_float16")
 DIAR_ID = os.environ.get("DIARIZATION_MODEL", "pyannote/speaker-diarization-community-1")
 WORKDIR = Path(os.environ.get("ASR_WORKDIR", str(Path.home() / ".cache" / "remembrancer-asr")))
@@ -138,7 +161,7 @@ def _diar_turns(wav: Path, num_speakers: int | None) -> list[list]:
 
 def _run_worker(kind: str, wav: Path, out_path: Path,
                 language: str = "en", prompt: str = "",
-                num_speakers: str = "") -> None:
+                num_speakers: str = "", model: str = "") -> None:
     """Sequential GPU phase in a child process: VRAM fully returns on exit."""
     cmd = [sys.executable, str(Path(__file__).resolve()), "--worker", kind,
            "--in", str(wav), "--out", str(out_path)]
@@ -146,7 +169,10 @@ def _run_worker(kind: str, wav: Path, out_path: Path,
         cmd += ["--language", language, "--prompt", prompt]
     if kind == "diar" and num_speakers:
         cmd += ["--num-speakers", num_speakers]
-    subprocess.run(cmd, check=True)
+    env = os.environ
+    if kind == "whisper" and model:
+        env = {**os.environ, "WHISPER_MODEL": model}
+    subprocess.run(cmd, check=True, env=env)
 
 
 def _to_wav(src: Path) -> Path:
@@ -209,10 +235,20 @@ def health() -> dict:
     return {
         "status": "ready",
         "whisper": MODEL_ID,
+        "models": sorted(MODEL_ALIASES),
         "compute_type": COMPUTE_TYPE,
         "diarization": DIAR_ID,
         "mode": "workers" if USE_WORKERS else "resident",
     }
+
+
+@app.get("/v1/models")
+def models() -> dict:
+    # user-facing canonical choices only (aliases above also resolve)
+    data = [{"id": m, "object": "model"} for m in
+            ("default", "whisper-large-v3", "whisper-large-v3-turbo",
+             "whisper-medium")]
+    return {"object": "list", "data": data}
 
 
 @app.post("/v1/audio/transcriptions")
@@ -222,7 +258,13 @@ async def transcribe(
     language: str = Form("en"),
     prompt: str = Form(""),
     num_speakers: int = Form(0),
+    model: str = Form(""),
 ):
+    resolved = _resolve_model(model)
+    if not USE_WORKERS and resolved != MODEL_ID:
+        raise HTTPException(422, "resident mode serves one model "
+                                 "(WHISPER_MODEL); run with ASR_WORKERS=1 "
+                                 "for per-request selection")
     with tempfile.TemporaryDirectory(dir=WORKDIR) as td:
         root = Path(td)
         suffix = Path(file.filename or ".wav").suffix or ".bin"
@@ -234,7 +276,8 @@ async def transcribe(
         words_path = root / "words.json"
         if USE_WORKERS:
             await anyio.to_thread.run_sync(
-                lambda: _run_worker("whisper", wav, words_path, language, prompt))
+                lambda: _run_worker("whisper", wav, words_path, language,
+                                    prompt, model=resolved))
             words = json.loads(words_path.read_text())
         else:
             words = _whisper_words(wav, language, prompt)

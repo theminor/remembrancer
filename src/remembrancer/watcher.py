@@ -158,6 +158,7 @@ class Watcher:
             p, base,
             diarize=bool(asr.get("diarize", True)),
             language=asr.get("language", "en"),
+            model=str(asr.get("model") or "") or None,
             prompt=str(meta.get("hotwords") or "") or self.hotwords
                      or asr.get("hotwords") or None,
         )

@@ -54,23 +54,44 @@ STAGES = [
 
 # What GET/POST /api/settings may read/write. Deliberately narrow: the config
 # file also holds SMTP + API-key material that must never cross this endpoint.
-# key path -> (validator type, extra bound); booleans and strings are exact,
-# ints carry (min, max), "emails" is a list of address strings.
+# Full dotted paths -> validator kind; ints carry (min, max); "nonempty_str"
+# rejects blanks (model ids); "emails" is a list of address strings.
 SETTINGS_SPEC = {
-    "delivery.email_to":            "emails",
-    "delivery.sender_name":         "str",
-    "watch.delete_after_process":   "bool",
-    "watch.hotwords":               "str",
-    "asr.diarize":                  "bool",
-    "paths.audio_retention_days":   (int, 0, 365),
+    "delivery.email_to":          "emails",
+    "delivery.sender_name":       "str",
+    "watch.delete_after_process": "bool",
+    "watch.hotwords":             "str",
+    "asr.diarize":                "bool",
+    "asr.model":                  "nonempty_str",
+    "providers.default.model":    "nonempty_str",
+    "paths.audio_retention_days": (int, 0, 365),
 }
+
+
+def _dig(cfg2: dict, dotted: str):
+    node = cfg2
+    for part in dotted.split(".")[:-1]:
+        node = node.get(part) or {}
+    return (node.get(dotted.split(".")[-1])
+            if isinstance(node, dict) else None)
+
+
+def _put(cfg2: dict, dotted: str, val) -> None:
+    parts = dotted.split(".")
+    node = cfg2
+    for part in parts[:-1]:
+        node = node.setdefault(part, {})
+    node[parts[-1]] = val
 
 
 def _settings_view(cfg2: dict) -> dict:
     out: dict = {}
     for dotted in SETTINGS_SPEC:
-        sec, key = dotted.split(".")
-        out.setdefault(sec, {})[key] = (cfg2.get(sec) or {}).get(key)
+        parts = dotted.split(".")
+        node = out
+        for part in parts[:-2]:
+            node = node.setdefault(part, {})
+        node.setdefault(parts[-2], {})[parts[-1]] = _dig(cfg2, dotted)
     return out
 
 
@@ -85,6 +106,10 @@ def _coerce(val, rule):
     if rule == "str":
         if not isinstance(val, str):
             raise HTTPException(422, "expected a string")
+        return val.strip()
+    if rule == "nonempty_str":
+        if not isinstance(val, str) or not val.strip():
+            raise HTTPException(422, "expected a non-empty string")
         return val.strip()
     if rule == "emails":
         if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
@@ -350,8 +375,7 @@ def create_app(cfg: dict | None = None) -> FastAPI:
             rule = SETTINGS_SPEC.get(dotted)
             if rule is None:
                 raise HTTPException(422, f"setting {dotted} is not editable")
-            sec, key = dotted.split(".")
-            cfg2.setdefault(sec, {})[key] = _coerce(val, rule)
+            _put(cfg2, dotted, _coerce(val, rule))
         shutil.copy2(cfg_path, cfg_path.with_suffix(".yaml.bak"))
         tmp = cfg_path.with_suffix(".yaml.tmp")
         tmp.write_text(yaml.safe_dump(cfg2, sort_keys=False))
@@ -415,6 +439,39 @@ def create_app(cfg: dict | None = None) -> FastAPI:
             out["disk_free_gb"] = round(free / 1e9, 1)
         except OSError:
             out["disk_free_gb"] = None
+        return out
+
+    @app.get("/api/models")
+    def list_models():
+        """Live pick-lists for the phone: LLM ids from the configured
+        provider, ASR aliases from the transcription service."""
+        import urllib.request
+
+        cfg2 = load_config()
+        out: dict = {"llm": [], "asr": []}
+        prov = ((cfg2.get("providers") or {}).get("default") or {})
+        base = str(prov.get("base_url") or "")
+        if base:
+            try:
+                req = urllib.request.Request(
+                    base.rstrip("/") + "/models",
+                    headers={"Authorization":
+                             f"Bearer {prov.get('api_key') or ''}"})
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    out["llm"] = [m.get("id", "") for m
+                                  in json.load(r).get("data", [])]
+            except Exception as e:
+                out["llm_error"] = str(e)[:140]
+        asr_base = str((cfg2.get("asr") or {}).get("base_url") or "")
+        if asr_base:
+            root = asr_base.rstrip("/").removesuffix("/v1")
+            try:
+                with urllib.request.urlopen(root + "/v1/models",
+                                            timeout=8) as r:
+                    out["asr"] = [m.get("id", "") for m
+                                  in json.load(r).get("data", [])]
+            except Exception as e:
+                out["asr_error"] = str(e)[:140]
         return out
 
     @app.get("/api/jobs")

@@ -21,6 +21,7 @@ def transcribe(
     language: str = "en",
     prompt: str | None = None,
     api_key: str | None = None,
+    model: str | None = None,
     timeout: float = 3600.0,
 ) -> tuple[str, list[dict] | None]:
     """Transcribe a meeting recording. Returns (text, segments)."""
@@ -35,6 +36,7 @@ def transcribe(
                 "diarize": "true" if diarize else "false",
                 "language": language,
                 **({"prompt": prompt} if prompt else {}),
+                **({"model": model} if model else {}),
             },
             headers=headers,
             timeout=timeout,
