@@ -118,6 +118,18 @@ def _job_status(jobs: Path, watch: Path, job_id: str) -> dict:
     jd = jobs / job_id
     info: dict = {"job_id": job_id, "status": "queued", "stages": {},
                   "has_docx": False, "error": None}
+    # ledger verdict wins: the watcher KNOWS a job failed even when its
+    # (checkpoint-less) job dir would otherwise render as "transcribing"
+    try:
+        for _path, entry in Watcher(load_config()).ledger.items():
+            if entry.get("job_id") == job_id:
+                if entry.get("status") == "failed":
+                    info["status"] = "failed"
+                    info["error"] = str(entry.get("error"))[:300]
+                    return info
+                break
+    except Exception:
+        pass
     if jd.is_dir():
         for fname, stage in STAGES:
             f = jd / fname
