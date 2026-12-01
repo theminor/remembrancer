@@ -172,7 +172,17 @@ def _run_worker(kind: str, wav: Path, out_path: Path,
     env = os.environ
     if kind == "whisper" and model:
         env = {**os.environ, "WHISPER_MODEL": model}
-    subprocess.run(cmd, check=True, env=env)
+    res = subprocess.run(cmd, check=False, env=env,
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        err = res.stderr or ""
+        sys.stderr.write(err[-4000:])           # keep the journal tail
+        low = err.lower()
+        if "out of memory" in low or "cuda error" in low:
+            raise HTTPException(503, "ASR GPU busy: insufficient VRAM right "
+                                     "now; retry shortly")
+        tail = err.strip().splitlines()[-1][:300] if err.strip() else "see log"
+        raise HTTPException(500, f"asr worker '{kind}' rc={res.returncode}: {tail}")
 
 
 def _to_wav(src: Path) -> Path:

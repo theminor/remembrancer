@@ -209,8 +209,13 @@ class Watcher:
             return summary
         for p in files:
             st = p.stat()
+            prev = self.ledger.get(str(p)) or {}
             entry: dict = {"size": st.st_size, "mtime": int(st.st_mtime),
-                           "seen": datetime.now().isoformat(timespec="seconds")}
+                           "seen": datetime.now().isoformat(timespec="seconds"),
+                           # survive the fresh-dict reset: transient busy
+                           # attempts must accumulate across scans
+                           "asr_busy_tries": int(prev.get("asr_busy_tries") or 0)}
+            from .asr_client import TransientASRError
             try:
                 out = self.process(p)
                 entry.update(status="done", **out)
@@ -224,6 +229,25 @@ class Watcher:
                             side_if.unlink()
                     except OSError as de:
                         self.status(f"watch: could not delete processed source {p.name}: {de}")
+            except TransientASRError as te:
+                # GPU busy: requeue quietly for the next cron tick; alert
+                # only after the attempt cap (collision is normal on the
+                # shared PCIe card, permanent busy is not)
+                tries = int(entry.get("asr_busy_tries", 0)) + 1
+                if tries <= 3:
+                    entry.update(status="pending", asr_busy_tries=tries,
+                                 error=str(te)[:300])
+                    self.status(f"watch: {p.name}: GPU busy; requeued "
+                                f"(transient try {tries}/3)")
+                else:
+                    entry.update(status="failed",
+                                 error=f"gpu busy x{tries}: {te}"[:400])
+                    summary["failed"].append(
+                        {"file": p.name, "error": f"gpu busy x{tries}"})
+                    if self.notify_failure:
+                        self._notify(
+                            p, RuntimeError(
+                                f"ASR GPU stayed busy after {tries} attempts"))
             except Exception as e:
                 entry.update(status="failed", error=str(e)[:400])
                 summary["failed"].append({"file": p.name, "error": str(e)[:200]})

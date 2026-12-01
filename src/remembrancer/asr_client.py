@@ -13,6 +13,11 @@ from pathlib import Path
 import httpx
 
 
+class TransientASRError(RuntimeError):
+    """ASR declined for now (e.g. GPU busy/503) - safe to requeue, not a
+    real failure; the watcher retries silently up to its attempt cap."""
+
+
 def transcribe(
     audio_path: str | Path,
     base_url: str,
@@ -41,6 +46,8 @@ def transcribe(
             headers=headers,
             timeout=timeout,
         )
+    if resp.status_code == 503:
+        raise TransientASRError(f"asr busy (503): {resp.text[:200]}")
     if resp.status_code >= 400:
         raise RuntimeError(f"asr HTTP {resp.status_code}: {resp.text[:300]}")
     payload = resp.json()
