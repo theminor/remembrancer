@@ -68,6 +68,13 @@ MODEL_ALIASES = {
     "large-v3-turbo": "dropbox-dash/faster-whisper-large-v3-turbo",
     "whisper-medium": "Systran/faster-whisper-medium",
     "medium": "Systran/faster-whisper-medium",
+    # parakeet resolves to a marker id, not an HF repo: the worker routes
+    # on the "parakeet" prefix and uses transcribe.cpp + local GGUF paths.
+    # ultra = Moondream post-train of v3 with built-in VAD segmentation
+    # (fixes v3's long-form drift/hallucination; CC BY 4.0; lower WER).
+    "parakeet": "parakeet-ultra",
+    "parakeet-ultra": "parakeet-ultra",
+    "parakeet-tdt-0.6b-v3": "parakeet-tdt-0.6b-v3",
 }
 
 
@@ -126,6 +133,58 @@ def _whisper_words(wav: Path, language: str, prompt: str) -> list[dict]:
     return words
 
 
+def _parakeet_words(wav: Path, language: str, prompt: str) -> list[dict]:
+    """Parakeet TDT 0.6B v3 via transcribe.cpp. Runs on CPU by default:
+    ~7-10x realtime on the Xeon and ZERO VRAM, so it can't collide with
+    the GPU tenants. Hotwords map to --vocabulary-file (priority terms)."""
+    cli = Path(os.environ.get(
+        "PARAKEET_CLI", str(Path.home() / "transcribe.cpp/build/bin/transcribe-cli")))
+    marker = os.environ.get("PARAKEET_MARKER", "parakeet-ultra")
+    model_dir = Path(os.environ.get("PARAKEET_MODEL_DIR",
+                                    str(Path.home() / "models/parakeet")))
+    fname = ("parakeet-ultra-Q8_0.gguf" if marker == "parakeet-ultra"
+             else "parakeet-tdt-0.6b-v3-Q8_0.gguf")
+    model = os.environ.get("PARAKEET_MODEL", str(model_dir / fname))
+    if not cli.exists():
+        raise RuntimeError(f"parakeet cli missing: {cli}")
+    cmd = [str(cli), "-m", model,
+           "--backend", os.environ.get("PARAKEET_BACKEND", "cpu"),
+           "--timestamps", "word", "-q"]
+    if language and language not in ("auto", ""):
+        cmd += ["-l", language]
+    terms = [t.strip() for t in re.split(r"[,;]", prompt or "") if t.strip()]
+    if terms:
+        vf = wav.with_suffix(".voc.txt")
+        vf.write_text("\n".join(terms) + "\n")
+        cmd += ["--vocabulary-file", str(vf)]
+    cmd.append(str(wav))
+    r = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.stderr.write((r.stderr or "")[-4000:])
+        raise RuntimeError("parakeet rc=" + str(r.returncode))
+    words: list[dict] = []
+    for line in r.stdout.splitlines():
+        m = re.match(r"\s*\[\s*([\d.]+)\s*->\s*([\d.]+)\]\s+(.*)", line)
+        if not m:
+            continue
+        t0, t1, chunk = float(m[1]), float(m[2]), m[3].strip()
+        toks = chunk.split()
+        if not toks:
+            continue
+        span = (t1 - t0) / len(toks)
+        for i, tok in enumerate(toks):
+            # one timestamp line per word in practice; equal-split guards
+            # the multi-token case so speaker binding keeps monotonic times
+            # leading-space matches faster-whisper's word convention (the
+            # segment builder concatenates `text` verbatim)
+            words.append({"start": round(t0 + i * span, 3),
+                          "end": round(t0 + (i + 1) * span, 3),
+                          "text": (" " if words else "") + tok})
+    if not words:
+        raise RuntimeError("parakeet produced no timed words")
+    return words
+
+
 def _diar_turns(wav: Path, num_speakers: int | None) -> list[list]:
     import torch
     from pyannote.audio import Pipeline
@@ -165,13 +224,15 @@ def _run_worker(kind: str, wav: Path, out_path: Path,
     """Sequential GPU phase in a child process: VRAM fully returns on exit."""
     cmd = [sys.executable, str(Path(__file__).resolve()), "--worker", kind,
            "--in", str(wav), "--out", str(out_path)]
-    if kind == "whisper":
+    if kind in ("whisper", "parakeet"):
         cmd += ["--language", language, "--prompt", prompt]
     if kind == "diar" and num_speakers:
         cmd += ["--num-speakers", num_speakers]
     env = os.environ
     if kind == "whisper" and model:
         env = {**os.environ, "WHISPER_MODEL": model}
+    if kind == "parakeet" and model:
+        env = {**os.environ, "PARAKEET_MARKER": model}
     res = subprocess.run(cmd, check=False, env=env,
                          capture_output=True, text=True)
     if res.returncode != 0:
@@ -256,8 +317,8 @@ def health() -> dict:
 def models() -> dict:
     # user-facing canonical choices only (aliases above also resolve)
     data = [{"id": m, "object": "model"} for m in
-            ("default", "whisper-large-v3", "whisper-large-v3-turbo",
-             "whisper-medium")]
+            ("default", "parakeet-ultra", "parakeet-tdt-0.6b-v3",
+             "whisper-large-v3", "whisper-large-v3-turbo", "whisper-medium")]
     return {"object": "list", "data": data}
 
 
@@ -285,8 +346,9 @@ async def transcribe(
         # phase 1: transcription (GPU worker owns the card alone)
         words_path = root / "words.json"
         if USE_WORKERS:
+            wkind = "parakeet" if resolved.startswith("parakeet") else "whisper"
             await anyio.to_thread.run_sync(
-                lambda: _run_worker("whisper", wav, words_path, language,
+                lambda: _run_worker(wkind, wav, words_path, language,
                                     prompt, model=resolved))
             words = json.loads(words_path.read_text())
         else:
@@ -345,7 +407,8 @@ def _worker_main(argv: list[str]) -> int:
     import argparse
 
     ap = argparse.ArgumentParser()
-    ap.add_argument("--worker", required=True, choices=["whisper", "diar"])
+    ap.add_argument("--worker", required=True,
+                    choices=["whisper", "diar", "parakeet"])
     ap.add_argument("--in", dest="infile", required=True)
     ap.add_argument("--out", dest="outfile", required=True)
     ap.add_argument("--language", default="en")
@@ -354,7 +417,9 @@ def _worker_main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
 
     wav = Path(a.infile)
-    if a.worker == "whisper":
+    if a.worker == "parakeet":
+        data = _parakeet_words(wav, a.language, a.prompt)
+    elif a.worker == "whisper":
         data = _whisper_words(wav, a.language, a.prompt)
     else:
         n = int(a.num_speakers) if a.num_speakers.strip() else None
