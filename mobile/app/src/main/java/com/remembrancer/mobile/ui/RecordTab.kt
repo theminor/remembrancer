@@ -157,7 +157,9 @@ fun RecordTab(nav: NavHostController) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text("Speakers:", style = MaterialTheme.typography.labelLarge)
-            listOf(0, 1, 2, 3, 4, 5, 6, 7, 8).forEach { n ->
+            // guidance: known headcount -> tap the number (beats auto at 3+
+            // voices; auto merges similar timbres); unknown/small -> Auto.
+            listOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12).forEach { n ->
                 AssistChip(
                     onClick = {
                         speakers = n
