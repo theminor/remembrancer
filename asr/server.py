@@ -32,6 +32,9 @@ Environment:
   HF_TOKEN           required for gated pyannote models
   ASR_DEVICE         cuda device index for both models (default 0)
                      (or set CUDA_VISIBLE_DEVICES externally)
+  DIAR_DEVICE        device for the pyannote diarizer: cuda | cpu
+                     (default cuda; "cpu" runs diarization with zero VRAM,
+                     slower but immune to a saturated GPU)
   ASR_PORT           listen port (default 8100)
   ASR_WORKDIR        temp dir for audio conversion (default ~/.cache/remembrancer-asr)
   ASR_WORKERS        "1" (default) sequential subprocesses; "0" resident models
@@ -200,7 +203,7 @@ def _diar_turns(wav: Path, num_speakers: int | None) -> list[list]:
                 DIAR_ID, use_auth_token=os.environ.get("HF_TOKEN") or None)
         if pipe is None:
             raise RuntimeError("pipeline could not be loaded (gated model? set HF_TOKEN)")
-        pipe = pipe.to(torch.device("cuda"))
+        pipe = pipe.to(torch.device(os.environ.get("DIAR_DEVICE", "cuda")))
         _residents["diar"] = pipe
     out = pipe(str(wav), num_speakers=num_speakers) if num_speakers else pipe(str(wav))
     ann = out
@@ -357,9 +360,12 @@ async def transcribe(
         if not words:
             raise HTTPException(422, "empty transcript (silent input?)")
 
-        # phase 2: diarization (fresh card, whisper VRAM fully returned)
+        # phase 2: diarization (fresh card, whisper VRAM fully returned).
+        # num_speakers semantics: 0 = pyannote auto-count (can under-detect on
+        # few-turn clips); 1 = caller asserts a single voice -> skip the model
+        # entirely (every word lands SPEAKER_00); 2..N = roster-constrained.
         turns, diar_error = None, None
-        if diarize:
+        if diarize and num_speakers != 1:
             try:
                 turns_path = root / "turns.json"
                 if USE_WORKERS:

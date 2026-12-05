@@ -27,6 +27,7 @@ def transcribe(
     prompt: str | None = None,
     api_key: str | None = None,
     model: str | None = None,
+    num_speakers: int = 0,
     timeout: float = 3600.0,
 ) -> tuple[str, list[dict] | None]:
     """Transcribe a meeting recording. Returns (text, segments)."""
@@ -42,6 +43,9 @@ def transcribe(
                 "language": language,
                 **({"prompt": prompt} if prompt else {}),
                 **({"model": model} if model else {}),
+                # 0 = service auto-count; 1 = single voice (service skips the
+                # diarizer); 2+ = roster-constrained diarization.
+                "num_speakers": str(int(num_speakers or 0)),
             },
             headers=headers,
             timeout=timeout,

@@ -159,6 +159,8 @@ class Watcher:
             diarize=bool(asr.get("diarize", True)),
             language=asr.get("language", "en"),
             model=str(asr.get("model") or "") or None,
+            num_speakers=int(meta.get("num_speakers")
+                             or asr.get("num_speakers", 0) or 0),
             prompt=str(meta.get("hotwords") or "") or self.hotwords
                      or asr.get("hotwords") or None,
         )

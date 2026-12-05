@@ -64,6 +64,7 @@ def cmd_run(args) -> int:
                 language=asr_cfg.get("language", "en"),
                 prompt=args.prompt or asr_cfg.get("hotwords") or None,
                 api_key=(asr_cfg.get("api_key") or None),
+                num_speakers=int(asr_cfg.get("num_speakers", 0) or 0),
             )
             print(f"transcript: {len(transcript)} chars", file=sys.stderr)
         else:

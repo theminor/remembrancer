@@ -63,6 +63,7 @@ SETTINGS_SPEC = {
     "watch.delete_after_process": "bool",
     "watch.hotwords":             "str",
     "asr.diarize":                "bool",
+    "asr.num_speakers":           (int, 0, 12),
     "asr.model":                  "nonempty_str",
     "providers.default.model":    "nonempty_str",
     "paths.audio_retention_days": (int, 0, 365),
