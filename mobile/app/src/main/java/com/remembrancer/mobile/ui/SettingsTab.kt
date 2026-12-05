@@ -112,6 +112,7 @@ fun SettingsTab() {
         var sender by remember { mutableStateOf("") }
         var delAudio by remember { mutableStateOf(false) }
         var doDiarize by remember { mutableStateOf(true) }
+        var nSpeakers by remember { mutableStateOf(0f) }
         var hotw by remember { mutableStateOf("") }
         var retDays by remember { mutableStateOf(30f) }
         var llmModel by remember { mutableStateOf("") }
@@ -129,6 +130,7 @@ fun SettingsTab() {
                 sender = ss.delivery.sender_name ?: "John's AI"
                 delAudio = ss.watch.delete_after_process ?: true
                 doDiarize = ss.asr.diarize ?: true
+                nSpeakers = (ss.asr.num_speakers ?: 0).toFloat()
                 hotw = ss.watch.hotwords ?: ""
                 retDays = (ss.paths.audio_retention_days ?: 30).toFloat()
                 llmModel = ss.providers.default.model ?: ""
@@ -232,6 +234,21 @@ fun SettingsTab() {
                     }
                     Switch(checked = doDiarize, onCheckedChange = { doDiarize = it })
                 }
+                // Speaker-count slider: 0 = auto-detect (server default);
+                // 1 = assert a single voice (service skips the diarizer);
+                // 2+ = roster-constrained, exact count. Only meaningful when
+                // diarization is on; drag to 1 for a known monologue.
+                if (doDiarize) {
+                    val ns = nSpeakers.roundToInt()
+                    Text(when (ns) {
+                        0 -> "Speakers: auto-detect"
+                        1 -> "Speakers: 1 (one voice \u2014 labels skipped)"
+                        else -> "Speakers: exactly $ns"
+                    }, modifier = Modifier.padding(top = 6.dp))
+                    Slider(value = nSpeakers,
+                        onValueChange = { nSpeakers = it },
+                        valueRange = 0f..8f, steps = 7)
+                }
                 OutlinedTextField(hotw, { hotw = it },
                     label = { Text("Global hotwords (comma-separated)") },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
@@ -303,6 +320,7 @@ fun SettingsTab() {
                                     put("delivery.sender_name", sender.trim())
                                     put("watch.delete_after_process", delAudio)
                                     put("asr.diarize", doDiarize)
+                                    put("asr.num_speakers", nSpeakers.roundToInt())
                                     put("watch.hotwords", hotw.trim())
                                     put("paths.audio_retention_days",
                                         retDays.roundToInt())

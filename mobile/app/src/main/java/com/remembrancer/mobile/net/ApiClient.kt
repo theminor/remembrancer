@@ -84,7 +84,8 @@ data class ServerSettings(
         val hotwords: String? = null,
     )
     @Serializable
-    data class AsrS(val diarize: Boolean? = null, val model: String? = null)
+    data class AsrS(val diarize: Boolean? = null, val model: String? = null,
+                    val num_speakers: Int? = null)
     @Serializable
     data class PathsS(val audio_retention_days: Int? = null)
     @Serializable

@@ -24,8 +24,8 @@ android {
         applicationId = "com.remembrancer.mobile"
         minSdk = 30
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.4.1"
+        versionCode = 10
+        versionName = "0.5.0"
         buildConfigField("String", "DEFAULT_SERVER",
             "\"${lp("SERVER_URL", "http://100.0.0.1:8401")}\"")
     }
