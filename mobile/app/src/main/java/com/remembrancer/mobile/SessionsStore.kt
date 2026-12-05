@@ -23,6 +23,7 @@ data class SessionRecord(
     val id: String,
     val startedAtMs: Long,
     val client: String = "",
+    val numSpeakers: Int = 0,          // 0 = auto (not sent); per-recording
     val markers: List<Double> = emptyList(),      // active-audio seconds
     val segments: List<Segment> = emptyList(),
     val state: String = RECORDING,                // see consts

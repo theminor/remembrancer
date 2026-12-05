@@ -78,7 +78,8 @@ class RecordService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> start(intent.getStringExtra(EXTRA_SID) ?: newSid(),
-                                  intent.getStringExtra(EXTRA_CLIENT).orEmpty())
+                                  intent.getStringExtra(EXTRA_CLIENT).orEmpty(),
+                                  intent.getIntExtra(EXTRA_SPEAKERS, 0))
             ACTION_PAUSE -> pauseSegment()
             ACTION_PAUSE_OR_TOGGLE -> when (RecordStateFlow.snapshot.value.state) {
                 RecSnapshot.RECORDING -> pauseSegment()
@@ -98,13 +99,13 @@ class RecordService : Service() {
 
     // ---- lifecycle of a session -------------------------------------------
 
-    private fun start(id: String, client: String) {
+    private fun start(id: String, client: String, speakers: Int = 0) {
         if (recorder != null || sid != null) return
         sid = id
         segIdx = 0
         accumulatedMs = 0
         SessionsStore.upsert(SessionRecord(id = id, startedAtMs = System.currentTimeMillis(),
-                                           client = client))
+                                           client = client, numSpeakers = speakers))
         startSegment()
         ServiceCompat.startForeground(this, NOTIF_ID, buildNotif(),
             android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
@@ -371,6 +372,7 @@ class RecordService : Service() {
         const val ACTION_RESUME_SESSION = "com.remembrancer.mobile.RESUME_SESSION"
         const val EXTRA_SID = "sid"
         const val EXTRA_CLIENT = "client"
+        const val EXTRA_SPEAKERS = "speakers"
         const val EXTRA_FORCE = "force"
         private const val NOTIF_ID = 1001
 

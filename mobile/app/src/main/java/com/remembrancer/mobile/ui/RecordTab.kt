@@ -66,10 +66,12 @@ private fun fmtSec(s: Double): String =
     String.format(Locale.US, "%d:%02d", s.toLong() / 60, s.toLong() % 60)
 
 fun sendService(ctx: Context, action: String, sid: String? = null,
-                client: String? = null, force: Boolean = false) {
+                client: String? = null, force: Boolean = false,
+                speakers: Int = -1) {
     val i = Intent(ctx, RecordService::class.java).setAction(action)
     if (sid != null) i.putExtra(RecordService.EXTRA_SID, sid)
     if (client != null) i.putExtra(RecordService.EXTRA_CLIENT, client)
+    if (speakers >= 0) i.putExtra(RecordService.EXTRA_SPEAKERS, speakers)
     if (force) i.putExtra(RecordService.EXTRA_FORCE, true)
     ContextCompat.startForegroundService(ctx, i)
 }
@@ -84,6 +86,9 @@ fun RecordTab(nav: NavHostController) {
     // saveable: the client name survives screen-off, tab switches, and even
     // process recreation (John: it kept vanishing with plain remember)
     var client by rememberSaveable { mutableStateOf("") }
+    // per-recording speaker count for diarization; 0 = auto (not sent).
+    // rememberSaveable like `client`: survives screen-off and process death.
+    var speakers by rememberSaveable { mutableStateOf(0) }
     var pending by remember { mutableStateOf(listOf<SessionRecord>()) }
     var sentToday by remember { mutableStateOf(listOf<SessionRecord>()) }
     var editorRec by remember { mutableStateOf<SessionRecord?>(null) }
@@ -113,7 +118,8 @@ fun RecordTab(nav: NavHostController) {
     }
 
     fun begin(c: String) {
-        sendService(ctx, RecordService.ACTION_START, client = c.trim())
+        sendService(ctx, RecordService.ACTION_START, client = c.trim(),
+                    speakers = speakers)
         scope.launch { settings.rememberClient(c.trim()) }  // feeds the chips
     }
 
@@ -140,6 +146,29 @@ fun RecordTab(nav: NavHostController) {
                 hist.take(5).forEach { h ->
                     AssistChip(onClick = { client = h }, label = { Text(h) })
                 }
+            }
+        }
+        // Per-recording speaker count (rides with THIS recording via the
+        // session record -> upload manifest -> watcher sidecar). Tappable
+        // mid-recording too: change your mind about the roster, the upload
+        // picks up the latest value. 0 = auto (server decides).
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState())
+            .padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("Speakers:", style = MaterialTheme.typography.labelLarge)
+            listOf(0, 1, 2, 3, 4, 5, 6, 7, 8).forEach { n ->
+                AssistChip(
+                    onClick = {
+                        speakers = n
+                        val live = snap.sid ?: snap.lastSid
+                        if (live != null) SessionsStore.update(live) {
+                            s -> s.copy(numSpeakers = n)
+                        }
+                    },
+                    label = { Text(if (n == 0) "Auto" else "$n") },
+                    leadingIcon = { if (speakers == n) Text("✓") },
+                )
             }
         }
 

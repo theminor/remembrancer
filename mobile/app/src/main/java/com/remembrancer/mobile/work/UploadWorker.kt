@@ -69,6 +69,8 @@ class UploadWorker(ctx: Context, params: WorkerParameters)
             put("audio_sec", round1(session.activeSec()))
             put("client", session.client)
             if (session.client.isNotBlank()) put("hotwords", session.client)
+            // per-recording override; absent = server default (auto)
+            if (session.numSpeakers > 0) put("num_speakers", session.numSpeakers)
             putJsonArray("markers") { newMarkers.forEach { add(round1(it)) } }
             put("auto_send", true)      // the send decision was made client-side
             put("grace_s", 0)
