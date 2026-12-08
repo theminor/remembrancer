@@ -170,6 +170,11 @@ class Watcher:
         pipe = Pipeline(cfg, status=self.status)
         result = pipe.run(transcript, job, dry_run=False,
                           email_to=str(meta.get("email_to") or "") or self.to_override)
+        try:  # keep meeting memory current; never block the pipeline
+            from . import memory
+            memory.index(cfg)
+        except Exception:
+            self.status(f"watch: memory index refresh failed ({sys.exc_info()[1]})")
         return {"job": job_id, "job_id": job_id,
                 "result": {k: str(v) for k, v in (result or {}).items()}}
 

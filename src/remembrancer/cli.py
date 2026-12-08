@@ -10,6 +10,8 @@ Commands:
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +19,32 @@ from pathlib import Path
 from . import __version__
 from .config import load_config, stage_settings
 from .llm import LLMClient
+
+
+def cmd_mcp(args):
+    from .mcp_memory import serve
+    serve()
+    return 0
+
+
+def cmd_memory(args):
+    cfg = load_config(getattr(args, "config", None))
+    from . import memory
+    if args.action == "index":
+        print(json.dumps(memory.index(cfg), indent=1))
+    elif args.action == "search":
+        print(json.dumps(memory.search(cfg, args.arg, client=args.client),
+                         indent=1))
+    elif args.action == "ask":
+        print(json.dumps(memory.ask(cfg, args.arg, client=args.client),
+                         indent=1))
+    elif args.action == "clients":
+        print(json.dumps(memory.clients(cfg), indent=1))
+    else:  # stats
+        p = Path(os.path.expanduser((cfg.get("paths") or {}).get("memory_db")
+                                    or "~/.remembrancer/memory.db"))
+        print(p, p.stat().st_size if p.is_file() else "not built yet")
+    return 0
 
 
 def cmd_llm_test(args) -> int:
@@ -210,6 +238,20 @@ def main(argv=None) -> int:
     p.add_argument("--prompt", help="ASR hotword sentence for audio input "
                    "(names/roster/agenda; overrides asr.hotwords)")
     p.set_defaults(fn=cmd_run)
+
+    p = sub.add_parser("memory", help="meeting memory: index/search/ask/"
+                                      "clients/stats")
+    p.add_argument("action", choices=["index", "search", "ask", "clients",
+                                      "stats"])
+    p.add_argument("arg", nargs="?", default="")
+    p.add_argument("--client", default=None)
+    p.add_argument("--config")
+    p.set_defaults(fn=cmd_memory)
+
+    p = sub.add_parser("mcp", help="run the read-only meeting-memory MCP "
+                                   "server (stdio) for MCP clients")
+    p.add_argument("--config")
+    p.set_defaults(fn=cmd_mcp)
 
     p = sub.add_parser("status", help="show a job's checkpoint artifacts")
     p.add_argument("job")
