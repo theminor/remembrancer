@@ -62,6 +62,10 @@ def cmd_run(args) -> int:
                 p, base,
                 diarize=bool(asr_cfg.get("diarize", True)),
                 language=asr_cfg.get("language", "en"),
+                # model+timeout parity with watcher (12-08): rem run was
+                # silently defaulting to the GPU whisper model + 3600s
+                model=str(asr_cfg.get("model") or "") or None,
+                timeout=float(asr_cfg.get("timeout") or 10800),
                 prompt=args.prompt or asr_cfg.get("hotwords") or None,
                 api_key=(asr_cfg.get("api_key") or None),
                 num_speakers=int(asr_cfg.get("num_speakers", 0) or 0),

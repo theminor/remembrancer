@@ -18,7 +18,11 @@ LOCAL_PATTERNS="scripts/pii-patterns.local.txt"
 # Core patterns (private hosts/paths, credential shapes)
 P2="/home/[a-z]"                                                               # unix home paths
 P3="(192\.168\.|10\.[0-9]+\.|172\.(1[6-9]|2[0-9]|3[01])\.)[0-9]"        # private IPs
-P4="[A-Za-z0-9+/]{40,}={0,2}"                                                  # token/secret shapes
+# token/secret shapes (PCRE, needs -P): 40+ char base64-ish word that also
+# contains a digit, OR a 38+ run with '=' base64 padding. The digit clause
+# stops 40-letter class names (sherpa's OfflineSpeakerSegmentation...) from
+# false-tripping; padding branch catches digit-free base64 tails (12-08).
+P4="\\b(?=[A-Za-z0-9+/]{40,}\\b)(?=[A-Za-z0-9+/]*[0-9])[A-Za-z0-9+/]{40,}\\b|[A-Za-z0-9+/]{38,}={1,2}\\b"
 P5="g[hp]_[A-Za-z0-9]{30,}"                                                    # provider key prefixes
 
 fail=0
@@ -40,7 +44,7 @@ for p in "$P2" "$P3" "$P4" "$P5"; do
   # The file is vendor-generated; diff it against any gradle release instead.
   hits=$(echo "$files" | grep -v -e "^${SELF_REL}$" -e "^$SELF_ABS$" \
     -e "^${LOCAL_PATTERNS}$" -e "check_pii" -e "gradlew" || true)
-  out=$(echo "$hits" | xargs -r grep -IHnE "$p" 2>/dev/null \
+  out=$(echo "$hits" | xargs -r grep -IHnP "$p" 2>/dev/null \
     | grep -v "check_pii" || true)
   if [ -n "$out" ]; then
     echo "PII HIT (pattern $p):"

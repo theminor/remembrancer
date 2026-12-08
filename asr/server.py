@@ -92,6 +92,15 @@ def _resolve_model(req: str) -> str:
                              f"choose {sorted(set(MODEL_ALIASES))} or an org/repo id")
 COMPUTE_TYPE = os.environ.get("COMPUTE_TYPE", "int8_float16")
 DIAR_ID = os.environ.get("DIARIZATION_MODEL", "pyannote/speaker-diarization-community-1")
+# DIAR_BACKEND=sherpa switches speaker labeling to the open ONNX stack
+# (pyannote-segmentation-3.0 + NeMo TitaNet embeddings, CPU, no HF token).
+# Default stays pyannote-community/GPU until the bake-off is signed off.
+DIAR_BACKEND = os.environ.get("DIAR_BACKEND", "pyannote")
+DIAR_SEG = os.environ.get("DIAR_SEG_MODEL",
+    str(Path.home() / "models/diar/sherpa-onnx-pyannote-segmentation-3-0/model.onnx"))
+DIAR_EMB = os.environ.get("DIAR_EMB_MODEL",
+    str(Path.home() / "models/diar/nemo_en_titanet_large.onnx"))
+DIAR_CLUSTER_TH = float(os.environ.get("DIAR_CLUSTER_THRESHOLD", "0.5"))
 WORKDIR = Path(os.environ.get("ASR_WORKDIR", str(Path.home() / ".cache" / "remembrancer-asr")))
 USE_WORKERS = os.environ.get("ASR_WORKERS", "1") != "0"
 
@@ -188,7 +197,40 @@ def _parakeet_words(wav: Path, language: str, prompt: str) -> list[dict]:
     return words
 
 
+def _sherpa_diar_turns(wav: Path, num_speakers: int | None) -> list[list]:
+    """Open diarization stack, CPU: segmentation (pyannote-3.0 ONNX, ungated)
+    + TitaNet embeddings + fast clustering. Emits the SAME [[start,end,label]]
+    turn format the word-binding step consumes. Zero VRAM, no HF token."""
+    import array
+    import wave
+    import sherpa_onnx  # pyright: ignore[reportMissingImports] (rig-only venv)
+
+    with wave.open(str(wav), "rb") as w:
+        assert w.getnchannels() == 1 and w.getframerate() == 16000
+        a = array.array("h")
+        a.frombytes(w.readframes(w.getnframes()))
+    audio = [s / 32768.0 for s in a]
+    cfg = sherpa_onnx.OfflineSpeakerDiarizationConfig(
+        segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
+            pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(
+                model=DIAR_SEG)),
+        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=DIAR_EMB),
+        clustering=sherpa_onnx.FastClusteringConfig(
+            num_clusters=int(num_speakers) if num_speakers else -1,
+            threshold=DIAR_CLUSTER_TH),
+        min_duration_on=0.3, min_duration_off=0.5)
+    sd = _residents.get("sherpa-diar")
+    if sd is None:
+        sd = sherpa_onnx.OfflineSpeakerDiarization(cfg)
+        _residents["sherpa-diar"] = sd
+    res = sd.process(audio).sort_by_start_time()
+    return [[round(r.start, 3), round(r.end, 3), f"SPEAKER_{int(r.speaker):02d}"]
+            for r in res]
+
+
 def _diar_turns(wav: Path, num_speakers: int | None) -> list[list]:
+    if DIAR_BACKEND == "sherpa":
+        return _sherpa_diar_turns(wav, num_speakers)
     import torch
     from pyannote.audio import Pipeline
 
