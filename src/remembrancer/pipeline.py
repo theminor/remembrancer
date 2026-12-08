@@ -471,9 +471,16 @@ class Pipeline:
             self.status("dry run: email skipped")
             return result
         self.status("Pass 4/4 - sending the email...")
+        tx = None
+        if bool(d.get("include_transcript")):
+            cand = job.dir / "0_input.txt"
+            if cand.is_file():
+                tx = str(cand)
         result["sent"] = send_memo(
             self.cfg, memo_docx=str(docx_path), out_name=out_name,
             client=client, m_date=m_date, to_override=email_to,
+            transcript_path=tx,
+            transcript_name=f"Transcript - {surname} - {iso}.txt",
         )
         return result
 

@@ -112,6 +112,7 @@ fun SettingsTab() {
         var sender by remember { mutableStateOf("") }
         var delAudio by remember { mutableStateOf(false) }
         var doDiarize by remember { mutableStateOf(true) }
+        var inclTx by remember { mutableStateOf(false) }
         var hotw by remember { mutableStateOf("") }
         var retDays by remember { mutableStateOf(30f) }
         var llmModel by remember { mutableStateOf("") }
@@ -129,6 +130,7 @@ fun SettingsTab() {
                 sender = ss.delivery.sender_name ?: "John's AI"
                 delAudio = ss.watch.delete_after_process ?: true
                 doDiarize = ss.asr.diarize ?: true
+                inclTx = ss.delivery.include_transcript ?: false
                 hotw = ss.watch.hotwords ?: ""
                 retDays = (ss.paths.audio_retention_days ?: 30).toFloat()
                 llmModel = ss.providers.default.model ?: ""
@@ -232,6 +234,17 @@ fun SettingsTab() {
                     }
                     Switch(checked = doDiarize, onCheckedChange = { doDiarize = it })
                 }
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Attach full transcript to memo email")
+                        Text("second attachment: plain-text speaker-tagged " +
+                             "transcript alongside the memo",
+                             style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = inclTx, onCheckedChange = { inclTx = it })
+                }
                 OutlinedTextField(hotw, { hotw = it },
                     label = { Text("Global hotwords (comma-separated)") },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
@@ -301,6 +314,7 @@ fun SettingsTab() {
                                             .map { it.trim() }
                                             .filter { it.isNotEmpty() })
                                     put("delivery.sender_name", sender.trim())
+                                    put("delivery.include_transcript", inclTx)
                                     put("watch.delete_after_process", delAudio)
                                     put("asr.diarize", doDiarize)
                                     put("watch.hotwords", hotw.trim())

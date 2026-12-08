@@ -58,6 +58,7 @@ STAGES = [
 # rejects blanks (model ids); "emails" is a list of address strings.
 SETTINGS_SPEC = {
     "delivery.email_to":          "emails",
+    "delivery.include_transcript": "bool",
     "delivery.failure_email_to":  "emails_opt",
     "delivery.sender_name":       "str",
     "watch.delete_after_process": "bool",

@@ -15,7 +15,9 @@ from email.utils import formatdate
 
 
 def send_memo(cfg: dict, memo_docx: str, out_name: str, client: str,
-              m_date: str, to_override: str | None = None) -> dict:
+              m_date: str, to_override: str | None = None,
+              transcript_path: str | None = None,
+              transcript_name: str | None = None) -> dict:
     d = cfg.get("delivery") or {}
     smtp = d.get("smtp") or {}
     host = str(smtp.get("host") or "")
@@ -58,6 +60,15 @@ def send_memo(cfg: dict, memo_docx: str, out_name: str, client: str,
         subtype="vnd.openxmlformats-officedocument.wordprocessingml.document",
         filename=out_name,
     )
+    # optional plain-text second attachment (delivery.include_transcript):
+    # the speaker-tagged transcript exactly as the pipeline saved it
+    if transcript_path:
+        with open(transcript_path, "r", encoding="utf-8", errors="replace") as fh:
+            tx = fh.read()
+        if tx.strip():
+            msg.add_attachment(tx.encode("utf-8"), maintype="text",
+                               subtype="plain",
+                               filename=transcript_name or "transcript.txt")
     with smtplib.SMTP(host, port, timeout=120) as s:
         s.starttls(context=ssl.create_default_context())
         s.login(user, password)

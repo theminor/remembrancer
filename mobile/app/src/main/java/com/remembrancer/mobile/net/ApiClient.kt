@@ -77,6 +77,7 @@ data class ServerSettings(
         val email_to: List<String> = emptyList(),
         val failure_email_to: List<String> = emptyList(),
         val sender_name: String? = null,
+        val include_transcript: Boolean? = null,
     )
     @Serializable
     data class WatchS(
