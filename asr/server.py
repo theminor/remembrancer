@@ -198,9 +198,15 @@ def _parakeet_words(wav: Path, language: str, prompt: str) -> list[dict]:
 
 
 def _sherpa_diar_turns(wav: Path, num_speakers: int | None) -> list[list]:
-    """Open diarization stack, CPU: segmentation (pyannote-3.0 ONNX, ungated)
-    + TitaNet embeddings + fast clustering. Emits the SAME [[start,end,label]]
-    turn format the word-binding step consumes. Zero VRAM, no HF token."""
+    """EXPERIMENTAL (12-08 bake-off: FAILED, not the default). Open ONNX
+    stack: segmentation (pyannote-3.0 ONNX) + TitaNet-large embeddings +
+    fast clustering, CPU, zero VRAM, no HF token. VERDICT: fine on a clean
+    2-party tape (344/344 label parity with prod) but catastrophic on the
+    hard bilingual 3-speaker McCullough tape - auto mode fragmented speech
+    into 102..15 'speakers' across thresholds 0.6/0.8/0.9 (speech minutes
+    constant ~41.8: not audio loss, clustering failure). Production stays
+    pyannote-community (DIAR_BACKEND unset). Keep for reference/research;
+    do NOT enable as default without new evidence."""
     import array
     import wave
     import sherpa_onnx  # pyright: ignore[reportMissingImports] (rig-only venv)
