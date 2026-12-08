@@ -146,10 +146,12 @@ def _job_status(jobs: Path, watch: Path, job_id: str) -> dict:
     info: dict = {"job_id": job_id, "status": "queued", "stages": {},
                   "has_docx": False, "error": None}
     # ledger verdict wins: the watcher KNOWS a job failed even when its
-    # (checkpoint-less) job dir would otherwise render as "transcribing"
+    # (checkpoint-less) job dir would otherwise render as "transcribing".
+    # Match on job_id OR audio-path stem: FAILED entries never carry job_id
+    # (only done updates include it), so stem-match is mandatory (12-08).
     try:
         for _path, entry in Watcher(load_config()).ledger.items():
-            if entry.get("job_id") == job_id:
+            if entry.get("job_id") == job_id or job_id in Path(_path).stem:
                 if entry.get("status") == "failed":
                     info["status"] = "failed"
                     info["error"] = str(entry.get("error"))[:300]

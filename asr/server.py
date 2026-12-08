@@ -236,8 +236,13 @@ def _run_worker(kind: str, wav: Path, out_path: Path,
         env = {**os.environ, "WHISPER_MODEL": model}
     if kind == "parakeet" and model:
         env = {**os.environ, "PARAKEET_MARKER": model}
+    # wall-clock cap: a wedged worker (or pathological audio) must NOT hold
+    # a service thread forever (12-08: hour-long scan suspected wedged).
+    # Generous: 4h of audio on CPU ultra peaks near 45 min.
+    worker_timeout = float(os.environ.get("ASR_WORKER_TIMEOUT_S", "14400"))
     res = subprocess.run(cmd, check=False, env=env,
-                         capture_output=True, text=True)
+                         capture_output=True, text=True,
+                         timeout=worker_timeout)
     if res.returncode != 0:
         err = res.stderr or ""
         sys.stderr.write(err[-4000:])           # keep the journal tail

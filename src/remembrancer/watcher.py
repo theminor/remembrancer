@@ -163,6 +163,9 @@ class Watcher:
                              or asr.get("num_speakers", 0) or 0),
             prompt=str(meta.get("hotwords") or "") or self.hotwords
                      or asr.get("hotwords") or None,
+            # long meetings on CPU Parakeet outran the old 3600s default
+            # (12-08 meeting-132840); configurable, default 3h
+            timeout=float(asr.get("timeout") or 10800),
         )
         pipe = Pipeline(cfg, status=self.status)
         result = pipe.run(transcript, job, dry_run=False,
@@ -218,6 +221,9 @@ class Watcher:
                            # attempts must accumulate across scans
                            "asr_busy_tries": int(prev.get("asr_busy_tries") or 0)}
             from .asr_client import TransientASRError
+            entry["status"] = "processing"
+            self.ledger[str(p)] = entry
+            self._save()   # visible to the status API during long ASR
             try:
                 out = self.process(p)
                 entry.update(status="done", **out)
