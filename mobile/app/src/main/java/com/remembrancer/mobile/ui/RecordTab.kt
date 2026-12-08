@@ -308,11 +308,17 @@ fun RecordTab(nav: NavHostController) {
                                          style = MaterialTheme.typography.bodyMedium)
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         modifier = Modifier.padding(top = 8.dp)) {
+                                        // skip the rest of the countdown (A, 12-08):
+                                        // re-enqueues the upload with zero delay
+                                        Button(onClick = {
+                                            sendService(ctx,
+                                                RecordService.ACTION_SEND_NOW, lastSid)
+                                        }) { Text("Send now") }
                                         OutlinedButton(onClick = {
                                             sendService(ctx,
                                                 RecordService.ACTION_CANCEL_AUTO, lastSid)
                                         }) { Text("Cancel") }
-                                        Button(onClick = {
+                                        OutlinedButton(onClick = {
                                             MainActivity.reviewedSid.value = lastSid
                                             nav.navigate("review")
                                         }) { Text("Review") }
