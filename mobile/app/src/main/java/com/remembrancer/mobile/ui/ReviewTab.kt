@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -29,8 +30,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
+import com.remembrancer.mobile.MainActivity
 import com.remembrancer.mobile.SessionRecord
 import com.remembrancer.mobile.SessionsStore
 import com.remembrancer.mobile.record.RecordService
@@ -79,6 +82,7 @@ fun ReviewTab(sid: String, nav: NavHostController) {
                 refresh()
             },
             label = { Text("Client / matter") },
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -139,13 +143,13 @@ fun ReviewTab(sid: String, nav: NavHostController) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(onClick = {
                     sendService(ctx, RecordService.ACTION_SEND_NOW, sid)
-                    nav.popBackStack()
+                    MainActivity.tabTarget.value = "jobs"
                 }) { Text("Send") }
                 if (wifi) {
                     OutlinedButton(onClick = {
                         sendService(ctx, RecordService.ACTION_SEND_NOW, sid,
                             force = true)
-                        nav.popBackStack()
+                        MainActivity.tabTarget.value = "jobs"
                     }) { Text("Any net") }
                 }
                 OutlinedButton(onClick = {
@@ -165,7 +169,7 @@ fun ReviewTab(sid: String, nav: NavHostController) {
                     }) { Text("Cancel auto-send") }
                     Button(onClick = {
                         sendService(ctx, RecordService.ACTION_SEND_NOW, sid)
-                        nav.popBackStack()
+                        MainActivity.tabTarget.value = "jobs"
                     }) { Text("Send now") }
                     OutlinedButton(onClick = {
                         sendService(ctx, RecordService.ACTION_RESUME_SESSION, sid)

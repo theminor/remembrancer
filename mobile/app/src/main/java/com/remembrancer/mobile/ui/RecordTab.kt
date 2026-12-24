@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -41,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -134,7 +136,7 @@ fun RecordTab(nav: NavHostController) {
         OutlinedTextField(
             value = client, onValueChange = { client = it },
             label = { Text("Client / matter (optional)") },
-            enabled = snap.state == "idle",
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -285,9 +287,13 @@ fun RecordTab(nav: NavHostController) {
                     val cur = SessionsStore.get(lastSid) ?: break
                     val graceDone = nowT >= snap.graceUntilMs
                     if (graceDone && cur.state != SessionRecord.QUEUED) break
+                    if (cur.state != SessionRecord.QUEUED) break
                     kotlinx.coroutines.delay(400)
                 }
                 nowT = System.currentTimeMillis()
+                val cur = SessionsStore.get(lastSid)
+                if (cur?.state == SessionRecord.UPLOADED)
+                    MainActivity.tabTarget.value = "jobs"
             }
             val last = remember(nowT, snap.graceUntilMs, snap.lastSid) {
                 SessionsStore.get(lastSid)
@@ -313,10 +319,12 @@ fun RecordTab(nav: NavHostController) {
                                         Button(onClick = {
                                             sendService(ctx,
                                                 RecordService.ACTION_SEND_NOW, lastSid)
+                                            MainActivity.tabTarget.value = "jobs"
                                         }) { Text("Send now") }
                                         OutlinedButton(onClick = {
                                             sendService(ctx,
                                                 RecordService.ACTION_CANCEL_AUTO, lastSid)
+                                            MainActivity.tabTarget.value = "jobs"
                                         }) { Text("Cancel") }
                                         OutlinedButton(onClick = {
                                             MainActivity.reviewedSid.value = lastSid
@@ -352,12 +360,14 @@ fun RecordTab(nav: NavHostController) {
                                     Button(onClick = {
                                         sendService(ctx, RecordService.ACTION_SEND_NOW,
                                             lastSid)
+                                        MainActivity.tabTarget.value = "jobs"
                                     }) { Text("Send") }
                                     if (appSettings?.wifiOnly == true) {
                                         OutlinedButton(onClick = {
                                             sendService(ctx,
                                                 RecordService.ACTION_SEND_NOW, lastSid,
                                                 force = true)
+                                            MainActivity.tabTarget.value = "jobs"
                                         }) { Text("Send any net") }
                                     }
                                     OutlinedButton(onClick = {
@@ -456,11 +466,13 @@ fun RecordTab(nav: NavHostController) {
                             if (s.state != SessionRecord.QUEUED) {
                                 Button(onClick = {
                                     sendService(ctx, RecordService.ACTION_SEND_NOW, s.id)
+                                    MainActivity.tabTarget.value = "jobs"
                                 }) { Text("Send") }
                                 if (appSettings?.wifiOnly == true) {
                                     OutlinedButton(onClick = {
                                         sendService(ctx, RecordService.ACTION_SEND_NOW,
                                             s.id, force = true)
+                                        MainActivity.tabTarget.value = "jobs"
                                     }) { Text("Send any net") }
                                 }
                             }

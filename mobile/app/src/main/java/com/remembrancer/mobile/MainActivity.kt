@@ -47,6 +47,9 @@ class MainActivity : ComponentActivity() {
 
         /** sid shown by the review route (set immediately before navigating). */
         val reviewedSid = mutableStateOf<String?>(null)
+
+        /** set to a tab route to force a switch (e.g. auto-jump after send). */
+        val tabTarget = mutableStateOf<String?>(null)
     }
 
     private val settings by lazy { SettingsStore(this) }
@@ -121,7 +124,11 @@ fun AppRoot() {
             tabs.forEach { t ->
                 NavigationBarItem(
                     selected = backStack?.destination?.route == t.route,
-                    onClick = { nav.navigate(t.route) },
+                    onClick = {
+                        nav.navigate(t.route) {
+                            popUpTo(tabs.first().route) { inclusive = false }
+                        }
+                    },
                     icon = { androidx.compose.material3.Icon(t.icon, contentDescription = t.label) },
                     label = { Text(t.label) },
                 )
@@ -144,6 +151,15 @@ fun AppRoot() {
             MainActivity.reviewedSid.value = target
             nav.navigate("review")
             MainActivity.reviewTarget.value = null
+        }
+    }
+    val tabJump = MainActivity.tabTarget.value
+    LaunchedEffect(tabJump) {
+        if (tabJump != null) {
+            nav.navigate(tabJump) {
+                popUpTo(tabs.first().route) { inclusive = false }
+            }
+            MainActivity.tabTarget.value = null
         }
     }
 }
